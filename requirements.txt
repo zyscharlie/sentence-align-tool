@@ -1,0 +1,9 @@
+# Sentence Alignment Tool
+sentence-transformers>=3.0.0
+torch>=2.0.0
+pandas>=2.0.0
+openpyxl>=3.0.0
+numpy>=1.24.0
+PyQt5>=5.15.0
+# Optional — only needed if ALIGN_LLM_REFINE=1 (BYOK)
+openai>=1.40.0

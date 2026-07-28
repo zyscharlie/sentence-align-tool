@@ -1,0 +1,28 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Model / data caches (user keeps their own HF cache)
+.cache/
+output/
+*.xlsx
+!tests/fixtures/*.xlsx
+
+# Corrections / sessions
+corrections/
+*.log
