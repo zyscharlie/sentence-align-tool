@@ -2,7 +2,7 @@
 
 Uses an OpenAI-compatible Chat Completions API (e.g. SiliconFlow).
 Never ships with a baked-in key — set SILICONFLOW_API_KEY / LLM_API_KEY in the
-environment or pass api_key explicitly.
+environment, pass ``api_key=``, or use the CLI ``--llm-api-key`` flag.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.siliconflow.cn/v1"
-DEFAULT_MODEL = "deepseek-ai/DeepSeek-V3"  # good quality/cost on SiliconFlow
+DEFAULT_MODEL = "deepseek-ai/DeepSeek-V3"
 
 
 def llm_enabled() -> bool:
@@ -32,7 +32,7 @@ def _client(api_key: Optional[str] = None, base_url: Optional[str] = None):
     if not key:
         raise RuntimeError(
             "LLM refine is on but no API key found. "
-            "Set SILICONFLOW_API_KEY or LLM_API_KEY (BYOK)."
+            "Pass --llm-api-key / api_key= or set SILICONFLOW_API_KEY / LLM_API_KEY (BYOK)."
         )
     try:
         from openai import OpenAI
@@ -53,14 +53,21 @@ def refine_review_rows(
     text_cols: List[str],
     api_key: Optional[str] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
     max_rows: int = 40,
+    enabled: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
     """Ask the LLM to suggest merge/keep for a small batch of needs_review rows.
 
     Conservative: only merges adjacent review rows when the model returns
     explicit merge instructions; never invents wording.
+
+    ``enabled``: if None, fall back to env ``ALIGN_LLM_REFINE``; if False, no-op;
+    if True, run even when the env flag is unset (CLI ``--llm``).
     """
-    if not llm_enabled():
+    if enabled is None:
+        enabled = llm_enabled()
+    if not enabled:
         return rows
 
     review_idxs = [i for i, r in enumerate(rows) if r.get("needs_review")]
@@ -75,7 +82,7 @@ def refine_review_rows(
             item[c] = (rows[i].get(c) or "")[:500]
         payload.append(item)
 
-    client = _client(api_key=api_key)
+    client = _client(api_key=api_key, base_url=base_url)
     model_name = model or os.environ.get("LLM_MODEL", DEFAULT_MODEL)
     prompt = (
         "You help fix sentence alignment. Given numbered rows that may be "
@@ -95,7 +102,6 @@ def refine_review_rows(
             temperature=0,
         )
         content = resp.choices[0].message.content or "{}"
-        # strip fences if any
         content = content.strip()
         if content.startswith("```"):
             content = content.strip("`")
@@ -107,7 +113,6 @@ def refine_review_rows(
         logger.exception("LLM refine failed; leaving rows unchanged")
         return rows
 
-    # Apply merges from bottom to top
     drop = set()
     for pair in sorted(merges, key=lambda p: p[0], reverse=True):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:

@@ -18,10 +18,10 @@ One-click desktop app to align sentences from bilingual/multilingual Excel corpo
 ### Quick start
 
 ```bash
-# macOS / Linux
+# macOS / Linux — GUI
 ./run.sh
 
-# Windows
+# Windows — GUI
 run.bat
 ```
 
@@ -29,16 +29,56 @@ First run creates `.venv` and installs dependencies (incl. LaBSE download ~1.8 G
 
 Flow: **Open → pick sheets → map columns → Align → Save / manual fix**.
 
+### CLI (humans + LLM agents)
+
+Non-interactive API with stable JSON. Suitable for scripts and other LLMs.
+
+```bash
+# Discover sheets / columns (always JSON)
+./run.sh inspect -i data.xlsx
+
+# List supported languages
+./run.sh languages
+
+# Align (no LLM)
+./run.sh align -i data.xlsx -o out.xlsx \
+  --sheets 'en-to-do,zh-to-do' \
+  --src src --tgt tgt \
+  --extra gemini --extra gpt \
+  --meta domain --meta name \
+  --json --summary-json out_summary.json
+
+# Align + BYOK LLM micro-refine (SiliconFlow / any OpenAI-compatible API)
+./run.sh align -i data.xlsx -o out.xlsx \
+  --src src --tgt tgt --extra gemini --extra gpt \
+  --llm \
+  --llm-api-key "$SILICONFLOW_API_KEY" \
+  --llm-base-url https://api.siliconflow.cn/v1 \
+  --llm-model deepseek-ai/DeepSeek-V3 \
+  --json
+```
+
+Or: `python cli.py …` / `python main.py align …`
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | Success |
+| 1 | Usage / runtime error |
+| 2 | Finished but some docs failed integrity (file still written) |
+
+Key via flag or env: `SILICONFLOW_API_KEY` / `LLM_API_KEY`. Never commit `.env`.
+
 ### Features
 
 | Feature | Description |
 |---------|-------------|
 | **N‑way alignment** | Align `src` + `tgt` + any number of extra MT columns (gemini, gpt, deepl, …) |
 | **LaBSE embeddings** | 109 languages, script-aware sentence segmentation |
+| **CLI + GUI** | Non-interactive JSON CLI for agents; desktop GUI for humans |
 | **Manual editor** | Merge, split, insert, delete rows with undo/redo |
 | **Review mode** | Highlight rows needing review, F3/F4 navigation |
 | **Integrity audit** | Auto-detect invented / dropped / reordered content |
-| **Optional LLM refine** | BYOK: `.env` → `ALIGN_LLM_REFINE=1` for micro-fixes |
+| **Optional LLM refine** | BYOK via `--llm` / env; off by default |
 | **Multi-language UI** | Built-in: English, 中文, Français, 日本語, Русский — switchable from menu |
 
 ### Input
@@ -58,11 +98,12 @@ Excel with at least `src` + `tgt` columns. Map any number of extra targets (gemi
 
 ### Optional LLM micro-fix (BYOK)
 
+Off by default. Enable per-run with `--llm`, or set `ALIGN_LLM_REFINE=1`.
+
 ```bash
 cp .env.example .env
-# edit .env:
-# ALIGN_LLM_REFINE=1
 # SILICONFLOW_API_KEY=sk-...
+# LLM_BASE_URL=https://api.siliconflow.cn/v1
 # LLM_MODEL=deepseek-ai/DeepSeek-V3
 ```
 
@@ -92,8 +133,9 @@ python tests/test_integrity.py
 ```
 align/     clean, segment, embed, dp, pipeline, integrity, languages, llm_refine
 gui/       dialogs (N-way mapper), editor, app
+cli.py     non-interactive CLI (agents + humans)
 i18n/      multi-language translations (en, zh, fr, ja, ru)
-main.py    entry
+main.py    entry (GUI, or CLI when subcommand given)
 run.sh / run.bat
 LICENSE    MIT
 ```

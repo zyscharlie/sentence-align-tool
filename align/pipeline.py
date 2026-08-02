@@ -31,10 +31,12 @@ class AlignConfig:
     skip_penalty: float = 0.30
     band_margin: int = 12
     model_name: str = "sentence-transformers/LaBSE"
-    # Optional LLM micro-fix (BYOK). Off unless ALIGN_LLM_REFINE=1.
+    # Optional LLM micro-fix (BYOK). Off by default.
     use_llm_refine: bool = False
     llm_api_key: Optional[str] = None
     llm_model: Optional[str] = None
+    llm_base_url: Optional[str] = None
+    llm_max_rows: int = 40
 
 
 @dataclass
@@ -437,6 +439,8 @@ def align_document(
     use_llm_refine: bool = False,
     llm_api_key: Optional[str] = None,
     llm_model: Optional[str] = None,
+    llm_base_url: Optional[str] = None,
+    llm_max_rows: int = 40,
 ) -> DocResult:
     """Align one parallel document (one Excel row)."""
     aligner = aligner or DPAligner()
@@ -570,12 +574,16 @@ def align_document(
     try:
         from .llm_refine import llm_enabled, refine_review_rows
 
-        if use_llm_refine or llm_enabled():
+        do_llm = bool(use_llm_refine or llm_enabled())
+        if do_llm:
             all_rows = refine_review_rows(
                 all_rows,
                 text_cols=["src", "tgt", *mt.keys()],
                 api_key=llm_api_key,
                 model=llm_model,
+                base_url=llm_base_url,
+                max_rows=llm_max_rows,
+                enabled=True,
             )
     except Exception:
         logger.exception("LLM refine skipped")
@@ -649,6 +657,8 @@ def align_dataframe(
             use_llm_refine=config.use_llm_refine,
             llm_api_key=config.llm_api_key,
             llm_model=config.llm_model,
+            llm_base_url=config.llm_base_url,
+            llm_max_rows=config.llm_max_rows,
         )
         if not result.integrity.ok:
             n_fail += 1
