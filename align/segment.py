@@ -1,4 +1,4 @@
-"""Abbreviation-aware sentence segmentation for CJK and Latin text.
+"""Multiscript sentence boundaries with abbreviation and citation handling.
 
 Hardened for legal / citation English mined from the 法律 domain:
   ``... (Tex. Crim. App. 2005)``, ``80 L. Ed. 2d 674``, ``U.S.``, ``Id.``, etc.
@@ -67,9 +67,17 @@ _CITATION_CONTINUATIONS: Set[str] = {
     "2d", "3d", "4th", "5th", "th",
 }
 
-# Strong sentence terminators (CJK + Latin). Colon is handled separately.
-_TERMINATORS = set(".!?。！？；;")
-
+# Strong stops and questions across scripts, including danda, Ethiopic,
+# Arabic, Urdu, Armenian, Myanmar, Khmer, Tibetan and Mongolian punctuation.
+_STOPS = frozenset("!?。！？।॥።፧፨؟۔։။៕។།༎᠃᠉｡")
+_CLOSERS = frozenset("\"'”’“‘）)]】》」』»›〗〙〕〉〞*†‡#")
+# Formatting marks can follow an Arabic or Indic terminator.
+_TRAILING = _CLOSERS | frozenset("\u200b\u200c\u200e\u200f\ufeff")
+# Some Urdu sources type a hyphen in place of the Arabic full stop.
+# Restrict it to common verb endings followed by a space and Arabic text.
+_URDU_ENDING = re.compile(r"(?:ہے|ہیں|تھا|تھی|تھے|تھیں)$")
+_ARMENIAN = re.compile(r"[Ա-Ֆա-և]")
+_GREEK = re.compile(r"[Α-ωΆ-ώ]")
 _NUMBER_DOT = re.compile(r"^\d+(?:\.\d+)*\.?$")
 
 # Short heading / label before colon → keep with following text.
@@ -131,10 +139,11 @@ def _is_abbrev_period(text: str, i: int) -> bool:
     if not w:
         return False
     key = w.rstrip(".")
+    if key in {"me", "so", "or", "am"} and text[i - len(key):i].islower():
+        return False
+    if key == "no" and not _next_word(text, i)[:1].isdigit():
+        return False
     if key in _ABBREVS:
-        return True
-    # dotted compound already in token: s.w / l.ed / e.g
-    if key.replace(".", "") and key in _ABBREVS:
         return True
     if re.fullmatch(r"[a-z]", key):
         return True
@@ -156,6 +165,9 @@ def _is_number_period(text: str, i: int) -> bool:
         return False
     if i + 1 < len(text) and text[i + 1].isdigit():
         return True
+    # A leading enumerator ("4. Heading") is different from "It was 2020. Next".
+    if text[:j + 1].strip():
+        return False
     before = text[j] if j >= 0 else "\n"
     if before.isspace() or j < 0 or before in "([（【§":
         if _NUMBER_DOT.match(token):
@@ -171,82 +183,41 @@ def _is_number_period(text: str, i: int) -> bool:
     return False
 
 
-def _is_citation_continuation(text: str, i: int) -> bool:
-    """Period should not end a sentence if what follows continues a legal cite."""
-    nxt = _next_word(text, i)
-    if not nxt:
-        return False
-    bare = nxt.rstrip(".")
-    if bare in _CITATION_CONTINUATIONS or nxt in _CITATION_CONTINUATIONS:
-        return True
-    if bare in _ABBREVS:
-        return True
-    # reporter pages / series: 2d, 3d, 390, (2005)
-    if re.fullmatch(r"\d+[a-z]{0,3}", bare):
-        return True
-    if re.fullmatch(r"\(\d{4}\)?", nxt) or re.fullmatch(r"\d{4}\)?", bare):
-        return True
-    return False
-
-
 def _can_break_at(text: str, i: int) -> bool:
     ch = text[i]
-    if ch not in _TERMINATORS:
-        return False
-
-    if ch == ".":
-        if _is_abbrev_period(text, i):
-            return False
-        if _is_number_period(text, i):
-            return False
-        if _is_citation_continuation(text, i):
-            return False
-        if i + 1 < len(text) and text[i + 1] == ".":
-            return False
-
-    if ch in ".!;?":
-        k = i + 1
-        while k < len(text) and text[k] in "\"'”’）)\\]】》":
-            k += 1
-        if k >= len(text):
-            return True
-        nxt = text[k]
-        if nxt.isspace():
-            # Look past whitespace — digit / lowercase / citation → not a break.
-            k2 = k
-            while k2 < len(text) and text[k2].isspace():
-                k2 += 1
-            if k2 >= len(text):
-                return True
-            nxt2 = text[k2]
-            if nxt2.isdigit() or nxt2.islower():
-                return False
-            if nxt2 in ",;:)」』":
-                return False
-            if _is_citation_continuation(text, i):
-                return False
-            # Capitalized next word: break only if NOT a known abbrev/continuation.
-            if nxt2.isupper():
-                w = _next_word(text, i)
-                bare = w.rstrip(".").lower()
-                if bare in _ABBREVS or bare in _CITATION_CONTINUATIONS:
-                    return False
-                return True
-            return True
-        if "\u4e00" <= nxt <= "\u9fff":
-            return True
-        if nxt.isupper():
-            w = _next_word(text, i - 1 if False else i)
-            # next_word skips from i, fine
-            bare = _next_word(text, i).rstrip(".").lower()
-            if bare in _ABBREVS or bare in _CITATION_CONTINUATIONS:
-                return False
-            return True
-        if nxt.isalnum():
-            return False
+    if ch == "-":
+        return bool(_URDU_ENDING.search(text[max(0, i-4):i]) and
+                    re.match(r"\s+[\u0620-\u06ff]", text[i+1:i+6]))
+    if ch == ":":
+        # ASCII colon substitutes for Armenian full stop in some sources.
+        return bool(i and _ARMENIAN.search(text[i-1]) and
+                    re.match(r"\s+[Ա-Ֆ]", text[i+1:i+6]))
+    if ch in ";;":
+        # Greek question mark normalizes to a semicolon under NFKC.
+        return bool(_GREEK.search(text[max(0, i-16):i]))
+    if ch in _STOPS:
         return True
-
-    return True
+    if ch != ".":
+        return False
+    if _is_abbrev_period(text, i) or _is_number_period(text, i):
+        return False
+    k = i + 1
+    while k < len(text) and text[k] in _TRAILING:
+        k += 1
+    if k == len(text):
+        return True
+    if not text[k].isspace():
+        # Domains, dotted identifiers and ellipses stay together.
+        return text[k] != "." and (not text[k].isalnum() or "\u4e00" <= text[k] <= "\u9fff")
+    while k < len(text) and text[k].isspace():
+        k += 1
+    if k == len(text):
+        return True
+    nxt = text[k]
+    # Modern Georgian prose normally starts sentences with lowercase letters.
+    if nxt.islower() and not "\u10d0" <= nxt <= "\u10ff":
+        return False
+    return nxt not in ",;:)」』"
 
 
 def _should_merge_with_next(left: str, right: str) -> bool:
@@ -257,19 +228,13 @@ def _should_merge_with_next(left: str, right: str) -> bool:
     r = right.lstrip()
 
     # Short label ending with : / ：
-    if l[-1:] in _COLON_CHARS:
+    if l[-1:] in _COLON_CHARS and not _ARMENIAN.search(l):
         # label length without trailing colon
         body = l[:-1].strip()
         if 0 < len(body) <= _SHORT_LABEL_MAX and "\n" not in body:
             # avoid merging if label itself looks like a full sentence
             if not re.search(r"[.!?。！？]", body):
                 return True
-
-    # Left is a bare abbreviation / reporter fragment
-    if re.fullmatch(r"[A-Za-z][A-Za-z\.]{0,20}\.?", l) and len(l) <= 16:
-        return True
-    if l.lower().rstrip(".") in _ABBREVS and len(l) <= 16:
-        return True
 
     # Left ends with citation abbrev period and right continues cite
     if l.endswith("."):
@@ -287,11 +252,6 @@ def _should_merge_with_next(left: str, right: str) -> bool:
                 ):
                     return True
 
-    # Right is continuation fragment: 2d 674 / Crim. / App. 2005)
-    if re.match(r"^(?:\d+[a-z]{0,3}|Crim|App|Ct|Cir|Ed|Id|TEX|CODE|PROC|ANN|arts)\b", r, re.I):
-        if len(l) < 200:  # don't glue onto huge previous for no reason — still OK for cites
-            return True
-
     return False
 
 
@@ -303,10 +263,7 @@ def _merge_fragments(parts: List[str]) -> List[str]:
         if _should_merge_with_next(out[-1], p):
             # Prefer single space; keep no double spaces
             a, b = out[-1].rstrip(), p.lstrip()
-            if a.endswith((":", "：")) or b[:1] in ",;":
-                out[-1] = f"{a} {b}".replace("  ", " ")
-            else:
-                out[-1] = f"{a} {b}".replace("  ", " ")
+            out[-1] = f"{a} {b}"
         else:
             out.append(p)
     return out
@@ -331,10 +288,17 @@ def split_sentences(text: str | None, *, drop_contentless: bool = True) -> List[
                 i += 1
                 continue
             end = i + 1
-            while end < n and s[end] in "\"'”’）)\\]】》*†‡#":
+            while end < n and s[end] in _STOPS:
+                end += 1
+            while end < n and s[end] in _TRAILING:
                 end += 1
             piece = s[start:end].strip()
-            if piece and not (drop_contentless and is_contentless(piece)):
+            # Keep isolated punctuation/emoji inside a real paragraph. If this
+            # fragment has no letters, carry it forward to the next sentence.
+            if drop_contentless and is_contentless(piece):
+                i = end
+                continue
+            if piece:
                 sentences.append(piece)
             while end < n and s[end].isspace():
                 end += 1
@@ -344,8 +308,12 @@ def split_sentences(text: str | None, *, drop_contentless: bool = True) -> List[
         i += 1
 
     tail = s[start:].strip()
-    if tail and not (drop_contentless and is_contentless(tail)):
-        sentences.append(tail)
+    if tail:
+        if drop_contentless and is_contentless(tail):
+            if sentences:
+                sentences[-1] += " " + tail
+        else:
+            sentences.append(tail)
 
     if not sentences:
         return [] if (drop_contentless and is_contentless(s)) else [s]

@@ -75,7 +75,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_languages(args: argparse.Namespace) -> int:
-    from align.languages import LANG_NAMES, supported_languages
+    from align.languages import EXPERIMENTAL_LANGS, LABSE_LANGS, LANG_NAMES, supported_languages
 
     langs = supported_languages()
     payload = {
@@ -83,6 +83,9 @@ def cmd_languages(args: argparse.Namespace) -> int:
         "languages": langs,
         "common_names": {k: LANG_NAMES[k] for k in langs if k in LANG_NAMES},
         "embedding_model": "sentence-transformers/LaBSE",
+        "embedding_languages": sorted(LABSE_LANGS),
+        "experimental_languages": sorted(EXPERIMENTAL_LANGS),
+        "scope": "Language hints only. Automatic sentence splitting varies by script.",
     }
     _emit(payload, as_json=True)
     return 0
@@ -111,6 +114,8 @@ def _build_config(args: argparse.Namespace):
         mt_cols=extras,
         meta_cols=metas,
         review_threshold=args.review_threshold,
+        presegmented=args.presegmented,
+        precision=args.precision,
         use_llm_refine=bool(args.llm),
         llm_api_key=args.llm_api_key,
         llm_model=args.llm_model,
@@ -122,6 +127,7 @@ def _build_config(args: argparse.Namespace):
 def cmd_align(args: argparse.Namespace) -> int:
     import pandas as pd
 
+    from align.excel import write_sheet
     from align.pipeline import align_workbook
 
     path = Path(args.input)
@@ -194,7 +200,7 @@ def cmd_align(args: argparse.Namespace) -> int:
 
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
         for sheet, df in results.items():
-            df.to_excel(writer, sheet_name=str(sheet)[:31], index=False)
+            write_sheet(writer, df, sheet)
 
     summary = {
         "ok": True,
@@ -207,6 +213,8 @@ def cmd_align(args: argparse.Namespace) -> int:
             "extra": config.mt_cols,
             "meta": config.meta_cols,
         },
+        "presegmented": config.presegmented,
+        "precision": config.precision,
         "llm_refine": bool(config.use_llm_refine),
         "stats": stats,
     }
@@ -278,7 +286,7 @@ def build_parser() -> argparse.ArgumentParser:
     pi.set_defaults(func=cmd_inspect)
 
     # languages
-    pl = sub.add_parser("languages", help="List supported languages (JSON)")
+    pl = sub.add_parser("languages", help="List language hints and embedding coverage (JSON)")
     pl.set_defaults(func=cmd_languages)
 
     # align
@@ -312,6 +320,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.30,
         help="Low-score review threshold (default: 0.30)",
+    )
+    pa.add_argument(
+        "--presegmented", action="store_true",
+        help="Each content line in every text cell is one sentence. Keep unmatched lines separate.",
+    )
+    pa.add_argument(
+        "--precision", action="store_true",
+        help="Run an additional local LaBSE search and flag uncertain links for review.",
     )
     # LLM BYOK
     pa.add_argument(

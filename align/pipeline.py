@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+import numpy as np
 import pandas as pd
 
 from .clean import clean_text, split_paragraphs
@@ -28,7 +29,7 @@ class AlignConfig:
     mt_cols: List[str] = field(default_factory=lambda: ["gemini", "gpt"])
     meta_cols: List[str] = field(default_factory=lambda: ["domain", "name"])
     review_threshold: float = 0.30
-    skip_penalty: float = 0.30
+    skip_penalty: float = 0.09
     band_margin: int = 12
     model_name: str = "sentence-transformers/LaBSE"
     # Optional LLM micro-fix (BYOK). Off by default.
@@ -37,6 +38,8 @@ class AlignConfig:
     llm_model: Optional[str] = None
     llm_base_url: Optional[str] = None
     llm_max_rows: int = 40
+    presegmented: bool = False
+    precision: bool = False
 
 
 @dataclass
@@ -48,7 +51,7 @@ class DocResult:
 
 
 def _s(v: Any) -> str:
-    if v is None or (isinstance(v, float) and pd.isna(v)):
+    if v is None or pd.isna(v):
         return ""
     return str(v)
 
@@ -123,133 +126,136 @@ def align_units_to_spine(
     return rows
 
 
-def _attach_mt_to_base(
-    base_rows: List[Dict[str, Any]],
-    spine: Sequence[str],
-    mt_name: str,
-    mt_units: Sequence[str],
-    aligner: DPAligner,
-    *,
-    spine_vecs=None,
-    sep: str = " ",
-) -> List[Dict[str, Any]]:
-    """Attach one MT column onto base spine-aligned rows without dropping MT text.
-
-    MT alignments that cover the same spine idxs are merged into that base row.
-    MT 1:0 orphans become extra rows (empty spine/src) inserted in order.
-    """
-    mt_vecs = embed_texts(list(mt_units)) if mt_units else None
-    mt_rows = align_units_to_spine(
-        spine, mt_units, aligner, spine_vecs=spine_vecs, other_vecs=mt_vecs, sep=sep
-    )
-
-    # Map first spine idx → MT text/type
-    mt_by_first: Dict[int, Dict[str, Any]] = {}
-    mt_orphans: List[Tuple[int, Dict[str, Any]]] = []
-    next_spine = 0
-    for ev in mt_rows:
-        if not ev["spine_idxs"]:
-            mt_orphans.append((next_spine, ev))
-            continue
-        first = ev["spine_idxs"][0]
-        mt_by_first[first] = ev
-        next_spine = max(ev["spine_idxs"]) + 1
-
-    # Also index every spine idx → owning first
-    owner: Dict[int, int] = {}
-    for ev in mt_rows:
-        if not ev["spine_idxs"]:
-            continue
-        first = ev["spine_idxs"][0]
-        for idx in ev["spine_idxs"]:
-            owner[idx] = first
-
-    out: List[Dict[str, Any]] = []
-    orphan_i = 0
-
-    def flush(before: int):
-        nonlocal orphan_i
-        while orphan_i < len(mt_orphans) and mt_orphans[orphan_i][0] <= before:
-            ev = mt_orphans[orphan_i][1]
-            orphan_i += 1
-            row = {
-                "spine": "",
-                "other": "",  # src empty
-                "type": "0:0",
-                "score": 0.0,
-                "needs_review": True,
-                "spine_idxs": (),
-                "other_idxs": (),
-                mt_name: ev["other"],
-                f"{mt_name}_type": ev["type"],
-                "_is_mt_orphan": True,
-            }
-            out.append(row)
-
-    for br in base_rows:
-        # insertion point = first spine idx or end
-        before = br["spine_idxs"][0] if br["spine_idxs"] else (
-            max((max(r["spine_idxs"]) for r in base_rows if r["spine_idxs"]), default=-1) + 1
+def _document_vectors(paragraphs: Dict[str, List[str]], model_name: str, *, presegmented=False):
+    """Encode each distinct paragraph or sentence once, in document-local batches."""
+    sentences = {
+        p: ([p] if presegmented else split_sentences(p)) for p in dict.fromkeys(
+            p for column in paragraphs.values() for p in column
         )
-        # For 1:0 base orphans, insert MT orphans that belong before current next_spine.
-        # Use next expected spine from previous rows — approximate with before.
-        flush(before if br["spine_idxs"] else before)
+    }
+    units = list(dict.fromkeys([*sentences, *(s for group in sentences.values() for s in group)]))
+    lookup = dict(zip(units, embed_texts(units, model_name=model_name))) if units else {}
 
-        row = dict(br)
-        if br["spine_idxs"]:
-            first = br["spine_idxs"][0]
-            spine_set = set(br["spine_idxs"])
-            # Gather MT texts whose SPAN START lies in this base row (avoid duplicating
-            # a 1:2 MT block onto every absorbed spine row).
-            owners: List[int] = []
-            seen: set[int] = set()
-            for idx in br["spine_idxs"]:
-                ow = owner.get(idx)
-                if ow is None or ow in seen:
-                    continue
-                if ow in spine_set:
-                    seen.add(ow)
-                    owners.append(ow)
-            texts = []
-            types = []
-            scores = []
-            review = False
-            for ow in owners:
-                ev = mt_by_first[ow]
-                if ev["other"]:
-                    texts.append(ev["other"])
-                types.append(ev["type"])
-                scores.append(ev["score"])
-                review = review or ev["needs_review"]
-            if sep == "\n":
-                row[mt_name] = "\n".join(texts)
-            else:
-                row[mt_name] = " ".join(texts)
-            row[f"{mt_name}_type"] = (
-                types[0] if len(types) == 1 else ("+".join(types) if types else "0:1")
-            )
-            if not texts:
-                covered_elsewhere = any(
-                    owner.get(idx) is not None and owner[idx] not in spine_set
-                    for idx in br["spine_idxs"]
-                )
-                if covered_elsewhere:
-                    row[f"{mt_name}_type"] = "absorbed"
-                else:
-                    row[f"{mt_name}_type"] = "0:1"
-                    row["needs_review"] = True
-            else:
-                row["needs_review"] = row.get("needs_review", False) or review
-                if scores:
-                    base_score = float(row.get("score") or 0)
-                    row["score"] = min(base_score, min(scores)) if base_score else min(scores)
+    def vectors(texts):
+        return np.stack([lookup[t] for t in texts]) if texts else None
+
+    return sentences, vectors
+
+
+def _paragraph_groups(paragraphs, aligner, vectors):
+    """Re-align sentences across paragraph breaks that any column bridges.
+
+    A boundary is safe only if no column's link crosses it. Grouping at the
+    common boundaries lets a single MT paragraph cover multiple target
+    paragraphs without assigning its entire text to the first target.
+    """
+    spine = paragraphs["tgt"]
+    spine_vecs = vectors(spine)
+    boundaries = set(range(len(spine) + 1))
+    paths = {}
+    for key, texts in paragraphs.items():
+        if key == "tgt":
+            continue
+        paths[key] = align_units_to_spine(
+            spine, texts, aligner, spine_vecs=spine_vecs, other_vecs=vectors(texts), sep="\n"
+        )
+        for link in paths[key]:
+            boundaries.difference_update(link["spine_idxs"][1:])
+
+    cuts = sorted(boundaries)
+    # Even slots hold unmatched paragraphs at a cut, odd slots the shared spans.
+    groups = [{k: [] for k in paragraphs} for _ in range(2 * len(cuts) - 1)]
+    slots = {}
+    for i, (start, end) in enumerate(zip(cuts, cuts[1:])):
+        groups[2*i + 1]["tgt"] = spine[start:end]
+        for pos in range(start, end):
+            slots[pos] = 2*i + 1
+    for key, path in paths.items():
+        pos = 0
+        for link in path:
+            slot = slots.get(pos, len(groups))
+            if not link["spine_idxs"] and pos in boundaries:
+                slot -= 1
+            groups[slot][key].extend(paragraphs[key][j] for j in link["other_idxs"])
+            pos += len(link["spine_idxs"])
+    return [group for group in groups if any(group.values())]
+
+
+def _attach_mt_to_base(base_rows, mt_rows, mt_name):
+    """Project each MT link once, following its start position along the target."""
+    events = []
+    pos = 0
+    for link in mt_rows:
+        events.append((pos, link))
+        pos += len(link["spine_idxs"])
+
+    out = []
+    cursor = 0
+
+    def flush_orphans(boundary):
+        nonlocal cursor
+        while cursor < len(events):
+            pos, link = events[cursor]
+            if pos > boundary or link["spine_idxs"]:
+                break
+            out.append({
+                "spine": "", "other": "", "spine_idxs": (), "type": "0:0",
+                "score": 0.0, "needs_review": True,
+                mt_name: link["other"], f"{mt_name}_type": link["type"],
+            })
+            cursor += 1
+
+    for base in base_rows:
+        row = dict(base)
+        idxs = row["spine_idxs"]
+        if not idxs:
+            # A gap in the base path does not advance the MT cursor.
+            row[mt_name], row[f"{mt_name}_type"] = "", "0:0"
         else:
-            row[mt_name] = ""
-            row[f"{mt_name}_type"] = "0:0"
+            flush_orphans(idxs[0])
+            links = []
+            # A gap *inside* a multi-unit base row belongs between its links.
+            while cursor < len(events) and events[cursor][0] <= idxs[-1]:
+                links.append(events[cursor][1])
+                cursor += 1
+            row[mt_name] = " ".join(l["other"] for l in links if l["other"])
+            row[f"{mt_name}_type"] = "+".join(l["type"] for l in links) or "absorbed"
+            if links:
+                row["score"] = min(row["score"], *(l["score"] for l in links))
+                row["needs_review"] |= any(l["needs_review"] for l in links)
         out.append(row)
-
-    flush(10**9)
+    flush_orphans(pos)
+    if cursor != len(events):
+        raise ValueError("Incomplete target coverage while attaching an MT column")
     return out
+
+
+def _sentence_rows(columns, aligner, vectors):
+    spine = columns["tgt"]
+    spine_vecs = vectors(spine)
+
+    def links(texts):
+        return align_units_to_spine(
+            spine, texts, aligner, spine_vecs=spine_vecs, other_vecs=vectors(texts)
+        )
+
+    rows = links(columns["src"])
+    names = [k for k in columns if k not in ("src", "tgt")]
+    # Keep user headers such as "other" out of the internal path records.
+    for num, name in enumerate(names):
+        rows = _attach_mt_to_base(rows, links(columns[name]), f"_mt{num}")
+
+    output = []
+    for r in rows:
+        item = {
+            "src": r["other"], "tgt": r["spine"], "src_type": r["type"],
+            "score": r["score"], "needs_review": r["needs_review"],
+        }
+        for num, k in enumerate(names):
+            item[k] = r.get(f"_mt{num}", "")
+            item[f"{k}_type"] = r.get(f"_mt{num}_type", "0:0")
+        output.append(item)
+    return output
 
 
 def align_paragraph_group(
@@ -259,93 +265,11 @@ def align_paragraph_group(
     aligner: DPAligner,
 ) -> List[Dict[str, Any]]:
     """Sentence-align one paragraph group with tgt as spine."""
-    tgt_sents = split_sentences(tgt_para) if tgt_para else []
-    src_sents = split_sentences(src_para) if src_para else []
-    mt_sents = {k: (split_sentences(v) if v else []) for k, v in mt_paras.items()}
-
-    spine_vecs = embed_texts(tgt_sents) if tgt_sents else None
-    src_vecs = embed_texts(src_sents) if src_sents else None
-
-    base = align_units_to_spine(
-        tgt_sents,
-        src_sents,
-        aligner,
-        spine_vecs=spine_vecs,
-        other_vecs=src_vecs,
-        sep=" ",
-    )
-
-    # Normalize base keys for output
-    rows = []
-    for br in base:
-        rows.append(
-            {
-                "src": br["other"],
-                "tgt": br["spine"],
-                "src_type": br["type"],
-                "score": br["score"],
-                "needs_review": br["needs_review"],
-                "spine_idxs": br["spine_idxs"],
-                "other_idxs": br["other_idxs"],
-            }
-        )
-
-    # Attach MT columns one by one (may insert orphan rows)
-    working = rows
-    for k, sents in mt_sents.items():
-        # Convert working back to base-like for attach, then map fields
-        base_like = [
-            {
-                "spine": r["tgt"],
-                "other": r["src"],
-                "type": r["src_type"],
-                "score": r["score"],
-                "needs_review": r["needs_review"],
-                "spine_idxs": r.get("spine_idxs", ()),
-                "other_idxs": r.get("other_idxs", ()),
-                **{mk: r[mk] for mk in r if mk.endswith("_type") or mk in mt_paras},
-            }
-            for r in working
-        ]
-        attached = _attach_mt_to_base(
-            base_like,
-            tgt_sents,
-            k,
-            sents,
-            aligner,
-            spine_vecs=spine_vecs,
-            sep=" ",
-        )
-        new_working = []
-        for r in attached:
-            item = {
-                "src": r.get("other", r.get("src", "")),
-                "tgt": r.get("spine", r.get("tgt", "")),
-                "src_type": r.get("type", r.get("src_type", "")),
-                "score": r.get("score", 0.0),
-                "needs_review": r.get("needs_review", False),
-                "spine_idxs": r.get("spine_idxs", ()),
-                "other_idxs": r.get("other_idxs", ()),
-            }
-            # preserve previously attached MT cols
-            for prev_k in mt_paras:
-                if prev_k == k:
-                    item[prev_k] = r.get(k, "")
-                    item[f"{prev_k}_type"] = r.get(f"{prev_k}_type", "")
-                else:
-                    item[prev_k] = r.get(prev_k, "")
-                    item[f"{prev_k}_type"] = r.get(f"{prev_k}_type", "")
-            new_working.append(item)
-        working = new_working
-
-    # Ensure all mt keys exist
-    for r in working:
-        for k in mt_paras:
-            r.setdefault(k, "")
-            r.setdefault(f"{k}_type", "")
-        r.pop("spine_idxs", None)
-        r.pop("other_idxs", None)
-    return working
+    texts = {"src": src_para, "tgt": tgt_para, **mt_paras}
+    paragraphs = {k: split_paragraphs(v) for k, v in texts.items()}
+    sentences, vectors = _document_vectors(paragraphs, AlignConfig.model_name)
+    columns = {k: [s for p in ps for s in sentences[p]] for k, ps in paragraphs.items()}
+    return _sentence_rows(columns, aligner, vectors)
 
 
 def merge_orphan_rows(rows: List[Dict[str, Any]], mt_keys: Sequence[str]) -> List[Dict[str, Any]]:
@@ -374,6 +298,7 @@ def merge_orphan_rows(rows: List[Dict[str, Any]], mt_keys: Sequence[str]) -> Lis
                 dst[col] = f"{b} {a}".strip()
             else:
                 dst[col] = f"{a} {b}".strip()
+        dst["needs_review"] = True
         dst["score"] = min(float(dst.get("score") or 0), float(src_row.get("score") or 0))
 
     # Special case: no tgt spine at all (missing human translation) — collapse by para_idx
@@ -420,10 +345,6 @@ def merge_orphan_rows(rows: List[Dict[str, Any]], mt_keys: Sequence[str]) -> Lis
     if pending_leading:
         out.extend(pending_leading)
 
-    for r in out:
-        low = 0 < float(r.get("score") or 0) < 0.30
-        orphan_type = r.get("src_type") in ("1:0", "0:1")
-        r["needs_review"] = bool(low or orphan_type)
     return out
 
 
@@ -436,140 +357,67 @@ def align_document(
     meta: Optional[Dict[str, Any]] = None,
     doc_id: Any = 0,
     sheet: str = "",
+    model_name: str = AlignConfig.model_name,
     use_llm_refine: bool = False,
     llm_api_key: Optional[str] = None,
     llm_model: Optional[str] = None,
     llm_base_url: Optional[str] = None,
     llm_max_rows: int = 40,
+    presegmented: bool = False,
+    precision: bool = False,
 ) -> DocResult:
     """Align one parallel document (one Excel row)."""
-    aligner = aligner or DPAligner()
+    aligner = aligner or DPAligner(precision=precision, model_name=model_name)
     meta = meta or {}
 
     src_c = clean_text(src)
     tgt_c = clean_text(tgt)
     mt_c = {k: clean_text(v) for k, v in mt.items()}
 
-    # Missing human tgt → fall back to src as structural spine; leave tgt blank on emit.
-    spine_fallback = False
-    if not split_paragraphs(tgt_c) and split_paragraphs(src_c):
-        spine_fallback = True
-        tgt_for_align = src_c
-    else:
-        tgt_for_align = tgt_c
+    fields = ["src", "tgt", "sheet", "doc_id", "para_idx", "sent_idx", "score",
+              "needs_review", "integrity_ok", "missing_tgt", "src_type",
+              *mt, *(f"{k}_type" for k in mt), *meta]
+    if len(fields) != len(set(fields)):
+        raise ValueError("Extra columns and metadata must have distinct, non-reserved names")
+    originals = {"src": src_c, "tgt": tgt_c, **mt_c}
+    paragraphs = {k: split_paragraphs(v) for k, v in originals.items()}
+    spine_fallback = not paragraphs["tgt"] and bool(paragraphs["src"])
+    if spine_fallback:
+        paragraphs["tgt"] = paragraphs["src"]
 
-    src_paras = split_paragraphs(src_c)
-    tgt_paras = split_paragraphs(tgt_for_align)
-    mt_paras_list = {k: split_paragraphs(v) for k, v in mt_c.items()}
-
-    src_pvecs = embed_texts(src_paras) if src_paras else None
-    tgt_pvecs = embed_texts(tgt_paras) if tgt_paras else None
-
-    # Paragraph-level: align src paragraphs to tgt paragraphs
-    para_base = align_units_to_spine(
-        tgt_paras,
-        src_paras,
-        aligner,
-        spine_vecs=tgt_pvecs,
-        other_vecs=src_pvecs,
-        sep="\n",
-    )
-
-    # Attach MT at paragraph level similarly
-    working_paras = [
-        {
-            "src": br["other"],
-            "tgt": br["spine"],
-            "src_type": br["type"],
-            "spine_idxs": br["spine_idxs"],
-            "score": br["score"],
-            "needs_review": br["needs_review"],
-        }
-        for br in para_base
-    ]
-
-    for k, paras in mt_paras_list.items():
-        base_like = [
-            {
-                "spine": r["tgt"],
-                "other": r["src"],
-                "type": r.get("src_type", "1:1"),
-                "score": r.get("score", 0.0),
-                "needs_review": r.get("needs_review", False),
-                "spine_idxs": r.get("spine_idxs", ()),
-                "other_idxs": (),
-                **{pk: r.get(pk, "") for pk in mt if pk != k},
-                **{f"{pk}_type": r.get(f"{pk}_type", "") for pk in mt if pk != k},
-            }
-            for r in working_paras
-        ]
-        attached = _attach_mt_to_base(
-            base_like,
-            tgt_paras,
-            k,
-            paras,
-            aligner,
-            spine_vecs=tgt_pvecs,
-            sep="\n",
-        )
-        new_wp = []
-        for r in attached:
-            item = {
-                "src": r.get("other", ""),
-                "tgt": r.get("spine", ""),
-                "src_type": r.get("type", ""),
-                "spine_idxs": r.get("spine_idxs", ()),
-                "score": r.get("score", 0.0),
-                "needs_review": r.get("needs_review", False),
-            }
-            for pk in mt:
-                if pk == k:
-                    item[pk] = r.get(k, "")
-                else:
-                    item[pk] = r.get(pk, "")
-            new_wp.append(item)
-        working_paras = new_wp
-
+    sentences, vectors = _document_vectors(paragraphs, model_name, presegmented=presegmented)
+    # Each nonempty content line is already one unit. Search the full document
+    # once and preserve evidence of omissions as separate review rows.
+    # The precision model was fitted to sentence groups, not paragraphs.
+    coarse = replace(aligner, precision=False) if aligner.precision else aligner
+    groups = [paragraphs] if presegmented else _paragraph_groups(paragraphs, coarse, vectors)
     all_rows: List[Dict[str, Any]] = []
-    for pidx, prep in enumerate(working_paras, start=1):
-        mt_text = {k: prep.get(k, "") for k in mt}
-        sent_rows = align_paragraph_group(
-            prep.get("src", ""),
-            prep.get("tgt", ""),
-            mt_text,
-            aligner,
-        )
-        for si, r in enumerate(sent_rows, start=1):
-            row = {
-                **meta,
-                "sheet": sheet,
-                "doc_id": doc_id,
-                "para_idx": pidx,
-                "sent_idx": si,
-                "src": r.get("src", ""),
-                "tgt": r.get("tgt", ""),
-                "src_type": r.get("src_type", ""),
-                "score": float(r.get("score") or 0.0),
-                "needs_review": bool(r.get("needs_review", False)),
-            }
-            for k in mt:
-                row[k] = r.get(k, "")
-                row[f"{k}_type"] = r.get(f"{k}_type", "")
+    for pidx, group in enumerate(groups, start=1):
+        columns = {k: [s for p in ps for s in sentences[p]] for k, ps in group.items()}
+        rows = _sentence_rows(columns, aligner, vectors)
+        # Merge only within a paragraph and before clearing the fallback spine.
+        if not presegmented:
+            if not aligner.precision:
+                rows = merge_orphan_rows(rows, list(mt))
+            # When one script has too few stops, even the widest legal
+            # matches cannot pair all units. A high cosine can hide this.
+            sizes = [len(v) for v in columns.values() if v]
+            if sizes and max(sizes) > min(sizes) * aligner.max_merge:
+                for row in rows:
+                    row["needs_review"] = True
+        for si, row in enumerate(rows, start=1):
             if spine_fallback:
-                # Spine was src; keep text in src, leave human tgt blank.
-                if not row.get("src"):
-                    row["src"] = row.get("tgt", "")
+                if aligner.precision:
+                    row["needs_review"] = True
                 row["tgt"] = ""
-                row["needs_review"] = True
-            all_rows.append(row)
+                row["missing_tgt"] = True
+            all_rows.append({
+                **meta, "sheet": sheet, "doc_id": doc_id,
+                "para_idx": pidx, "sent_idx": si, **row,
+            })
 
-    all_rows = merge_orphan_rows(all_rows, list(mt.keys()))
-    if spine_fallback and all_rows:
-        # Empty tgt is obvious in the grid — don't inflate the review budget.
-        for r in all_rows:
-            r["needs_review"] = False
-            r["missing_tgt"] = True
-
+    # The precision decision applies only to the text that was scored.
+    pre_edit = [tuple(r[k] for k in originals) for r in all_rows] if aligner.precision else None
     # Optional BYOK LLM micro-fix on remaining review rows (off by default).
     try:
         from .llm_refine import llm_enabled, refine_review_rows
@@ -588,16 +436,11 @@ def align_document(
     except Exception:
         logger.exception("LLM refine skipped")
 
-    out_cols = {
-        "src": [r["src"] for r in all_rows],
-        "tgt": [r["tgt"] for r in all_rows],
-    }
-    # Integrity against the *real* tgt (may be empty), not the fallback spine.
-    originals = {"src": src_c, "tgt": tgt_c}
-    for k, v in mt_c.items():
-        out_cols[k] = [r.get(k, "") for r in all_rows]
-        originals[k] = v
+    if pre_edit is not None and pre_edit != [tuple(r.get(k) for k in originals) for r in all_rows]:
+        for row in all_rows:
+            row["needs_review"] = True
 
+    out_cols = {k: [r.get(k, "") for r in all_rows] for k in originals}
     integrity = audit_document(originals, out_cols)
     n = len(all_rows) or 1
     n_review = sum(1 for r in all_rows if r.get("needs_review"))
@@ -622,6 +465,8 @@ def align_dataframe(
         skip_penalty=config.skip_penalty,
         band_margin=config.band_margin,
         review_threshold=config.review_threshold,
+        precision=config.precision,
+        model_name=config.model_name,
     )
 
     for req in (config.src_col, config.tgt_col):
@@ -631,6 +476,10 @@ def align_dataframe(
             )
     mt_cols = [c for c in config.mt_cols if c and c in df.columns]
     meta_cols = [c for c in config.meta_cols if c and c in df.columns]
+
+    chosen = [config.src_col, config.tgt_col, *mt_cols, *meta_cols]
+    if len(set(chosen)) != len(chosen):
+        raise ValueError("Each input column must have only one role")
 
     all_rows: List[Dict[str, Any]] = []
     n_fail = 0
@@ -654,6 +503,8 @@ def align_dataframe(
             meta=meta,
             doc_id=i + 1,
             sheet=sheet,
+            model_name=config.model_name,
+            presegmented=config.presegmented,
             use_llm_refine=config.use_llm_refine,
             llm_api_key=config.llm_api_key,
             llm_model=config.llm_model,
@@ -689,11 +540,15 @@ def align_dataframe(
         "needs_review",
         "integrity_ok",
     ]
-    if len(out_df):
+    if out_df.empty:
+        out_df = pd.DataFrame(columns=preferred)
+    else:
         cols = [c for c in preferred if c in out_df.columns] + [
             c for c in out_df.columns if c not in preferred
         ]
         out_df = out_df[cols]
+        if "missing_tgt" in out_df:
+            out_df["missing_tgt"] = out_df["missing_tgt"].eq(True)
 
     stats = {
         "n_docs": n_docs,
@@ -719,13 +574,14 @@ def align_workbook(
         skip_penalty=config.skip_penalty,
         band_margin=config.band_margin,
         review_threshold=config.review_threshold,
+        precision=config.precision,
+        model_name=config.model_name,
     )
-    embed_texts(["warmup"])
 
     results: Dict[str, pd.DataFrame] = {}
     all_stats: Dict[str, Any] = {"sheets": {}}
     for sheet in sheets:
-        df = pd.read_excel(path, sheet_name=sheet)
+        df = pd.read_excel(path, sheet_name=sheet, keep_default_na=False, dtype=str)
         out, stats = align_dataframe(
             df, config, sheet=sheet, progress=progress, aligner=aligner
         )

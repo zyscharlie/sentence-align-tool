@@ -1,4 +1,5 @@
 {
+  "One sentence per line in all text columns (keep gaps)": "所有文本列均为每行一句（保留未匹配行）",
   "Open Excel…": "打开 Excel…",
   "Save Aligned Excel…": "保存对齐后的 Excel…",
   "Quit": "退出",
@@ -70,5 +71,6 @@
   "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "完成：%d 行 | 审阅 %d (%.1f%%) | 完整性失败 %d",
   "Open an Excel file to begin (Ctrl+O)": "打开 Excel 文件开始（Ctrl+O）",
   "Open Excel…": "打开 Excel…",
-  "Save Aligned Excel…": "保存对齐后的 Excel…"
+  "Save Aligned Excel…": "保存对齐后的 Excel…",
+  "Precision mode (slower, review uncertain links)": "精确模式（耗时较长，标记不确定的对齐结果供复核）"
 }

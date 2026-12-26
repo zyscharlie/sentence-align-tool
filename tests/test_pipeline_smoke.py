@@ -1,52 +1,42 @@
-"""Smoke test: align first N docs from GS and Gemini_clean.xlsx."""
+"""Optional local workbook check. Prints aggregate statistics only."""
 
-from __future__ import annotations
-
+import argparse
+import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from align.pipeline import AlignConfig, align_dataframe
-from align.dp import DPAligner
-
-SAMPLE = Path.home() / "openclaw-data" / "datasets" / "GS and Gemini_clean.xlsx"
-N_DOCS = 3
 
 
-def run_sheet(sheet: str, n: int = N_DOCS):
-    print(f"\n=== {sheet} (first {n} docs) ===")
-    df = pd.read_excel(SAMPLE, sheet_name=sheet).head(n)
-    config = AlignConfig(
-        src_col="src",
-        tgt_col="tgt",
-        mt_cols=["gemini", "gpt"],
-        meta_cols=["domain", "name"],
-    )
-    aligner = DPAligner(band_margin=12, skip_penalty=0.30, review_threshold=0.45)
-    out, stats = align_dataframe(df, config, sheet=sheet, aligner=aligner)
-    print("stats:", stats)
-    print("sample rows:", min(3, len(out)))
-    if len(out):
-        cols = [c for c in ["src", "tgt", "gemini", "src_type", "needs_review", "integrity_ok"] if c in out.columns]
-        print(out[cols].head(3).to_string())
-    assert stats["integrity_failures"] == 0, stats
-    # Soft target for smoke — full file may differ
-    print(f"review_rate={stats['review_rate']:.1%}")
-    return stats
+def sample(df):
+    """Cover every domain, missing targets, incomplete MT and repeated punctuation."""
+    ordinary = df["tgt"] != ""
+    return sorted({*df.index[:3], *df.drop_duplicates("domain").index,
+                   *df[ordinary].index[:2], *df[~ordinary].index[:2],
+                   *df[df.gpt == ""].index[:1],
+                   *df[df.src.str.contains(r"[!?]{2}", regex=True)].index[:2]})
 
 
 def main():
-    if not SAMPLE.exists():
-        print("SKIP: sample not found at", SAMPLE)
-        return
-    run_sheet("en-to-do")
-    run_sheet("zh-to-do")
-    print("\ntest_pipeline_smoke: OK")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", type=Path, help="Local workbook for the pipeline check")
+    parser.add_argument("--precision", action="store_true", help="Run the local precision pass")
+    parser.add_argument("--domains", action="store_true", help="Check one row per domain plus edge cases")
+    args = parser.parse_args()
+    if not args.path.exists():
+        parser.error("Workbook not found")
+    os.environ["ALIGN_LLM_REFINE"] = "0"
+    for sheet in ("en-to-do", "zh-to-do"):
+        df = pd.read_excel(args.path, sheet_name=sheet, keep_default_na=False, dtype=str)
+        rows = df.iloc[sample(df)] if args.domains else df.head(3)
+        out, stats = align_dataframe(rows, AlignConfig(precision=args.precision), sheet=sheet)
+        print(sheet, stats)
+        assert stats["integrity_failures"] == 0
+        assert out["doc_id"].nunique() == len(rows)
+        assert not ((out.score == 0) & ~out.needs_review).any()
 
 
 if __name__ == "__main__":

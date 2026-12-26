@@ -31,6 +31,10 @@ Stdout JSON:
 python cli.py languages
 ```
 
+The JSON differentiates `embedding_languages` from `experimental_languages`.
+The original `languages` and `count` fields describe the combined hints.
+See [measured coverage](multilingual.md) for individual results.
+
 ### `align`
 ```bash
 python cli.py align \
@@ -42,7 +46,35 @@ python cli.py align \
   --json --summary-json out_summary.json
 ```
 
-With BYOK LLM refine:
+If each content line within **every** source, reference and MT cell already
+represents one sentence, supply `--presegmented`. Blank lines and lines made
+entirely of punctuation are ignored. The matcher can join consecutive units
+and keeps unmatched source and reference lines available for review. Each
+Excel row is one document with `para_idx=1`. Leave the flag off for wrapped
+text or ordinary paragraphs. The GUI has the same option when mapping columns.
+
+```bash
+python cli.py align -i sentences.xlsx -o aligned.xlsx --presegmented --json
+```
+
+### Precision mode
+
+```bash
+python cli.py align -i sentences.xlsx -o aligned.xlsx --presegmented --precision --json
+```
+
+`--precision` uses local LaBSE to compare alternative sentence groups. Expect
+more time and more review flags. It keeps unmatched rows visible. The
+`score` column still contains cosine similarity. Use `needs_review` to
+identify ambiguous paths and keep the human review queue. For training data,
+also require `integrity_ok` and a present human translation. The same settings
+are available in the GUI and as `AlignConfig(presegmented=True, precision=True)`.
+See [evaluation and size limits](precision.md) before using this on raw text.
+
+### Optional LLM refinement
+
+To enable optional LLM refinement with your own key, use this command.
+
 ```bash
 python cli.py align -i data.xlsx -o out.xlsx \
   --src src --tgt tgt --extra gemini --extra gpt \

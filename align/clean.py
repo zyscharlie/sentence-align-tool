@@ -14,20 +14,9 @@ _NL_VARIANTS = re.compile(r"\r\n|\r")
 _LINE_TRAIL = re.compile(r"[ \t]+\n")
 # Runs of spaces/tabs (preserve newlines).
 _SPACE_RUN = re.compile(r"[ \t]{2,}")
-# Contentless: only punctuation / symbols / whitespace / bullets.
-_CONTENTLESS = re.compile(
-    r"^[\s"
-    r"\W"
-    r"_]*$",
-    re.UNICODE,
-)
-# Keep CJK / letters / digits as "content".
-_HAS_CONTENT = re.compile(
-    r"[\u4e00-\u9fff\u3400-\u4dbf"
-    r"a-zA-Z0-9"
-    r"\u00c0-\u024f"
-    r"\u3040-\u30ff\uac00-\ud7af]",
-)
+# Unicode letters and digits in every script. An ASCII whitelist silently
+# discarded entire Russian, Greek, Indic and Arabic paragraphs before audit.
+_HAS_CONTENT = re.compile(r"[^\W_]")
 
 
 def clean_text(text: str | None) -> str:
@@ -40,10 +29,10 @@ def clean_text(text: str | None) -> str:
     """
     if text is None:
         return ""
+    if isinstance(text, float) and text != text:
+        return ""
     if not isinstance(text, str):
         text = str(text)
-    if text.lower() == "nan":
-        return ""
 
     text = unicodedata.normalize("NFKC", text)
     text = _NL_VARIANTS.sub("\n", text)

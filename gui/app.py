@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from align.excel import write_sheet
 from align.pipeline import AlignConfig, align_workbook
 from gui.dialogs import ColumnMapperDialog, SheetPickerDialog
 from gui.editor import AlignEditor
@@ -175,7 +176,7 @@ class MainWindow(QMainWindow):
         )
 
     def open_file(self):
-        path, _ = QFileDialog.getOpenFileName(
+        path, selected_filter = QFileDialog.getOpenFileName(
             self,
             _("Open Excel"),
             str(Path.home()),
@@ -212,6 +213,8 @@ class MainWindow(QMainWindow):
         config = AlignConfig(
             src_col=mapping["src"],
             tgt_col=mapping["tgt"],
+            presegmented=mapping["presegmented"],
+            precision=mapping["precision"],
             mt_cols=list(mapping.get("mt_cols") or []),
             meta_cols=[c for c in (mapping.get("domain"), mapping.get("name")) if c],
         )
@@ -245,13 +248,9 @@ class MainWindow(QMainWindow):
         self._results = results
         self._stats = stats
         self.tabs.clear()
-        text_cols = ["src", "tgt"] + list(stats.get("sheets", {}).get(
-            next(iter(results), ""), {}
-        ).get("mt_cols", ["gemini", "gpt"]))
-        first_stats = next(iter(stats.get("sheets", {}).values()), {})
-        text_cols = ["src", "tgt"] + list(first_stats.get("mt_cols", []))
-
         for sheet, df in results.items():
+            sheet_stats = stats.get("sheets", {}).get(sheet, {})
+            text_cols = ["src", "tgt", *sheet_stats.get("mt_cols", [])]
             editor = AlignEditor()
             editor.set_dataframe(df, text_cols=text_cols)
             editor.status_changed.connect(
@@ -302,7 +301,7 @@ class MainWindow(QMainWindow):
         if self.tabs.count() == 0:
             QMessageBox.information(self, _("Save"), _("Nothing to save yet."))
             return
-        path, _ = QFileDialog.getSaveFileName(
+        path, selected_filter = QFileDialog.getSaveFileName(
             self,
             _("Save aligned Excel"),
             str(Path(self._path).with_name(
@@ -318,8 +317,7 @@ class MainWindow(QMainWindow):
                     name = self.tabs.tabText(i)
                     editor: AlignEditor = self.tabs.widget(i)
                     df = editor.get_dataframe()
-                    safe = name[:31]
-                    df.to_excel(writer, sheet_name=safe, index=False)
+                    write_sheet(writer, df, name)
             self.status.showMessage(_("Wrote %s") % path)
             QMessageBox.information(self, _("Saved"), _("Wrote %s") % path)
         except Exception as e:
@@ -364,6 +362,8 @@ def run_app(argv=None):
             config = AlignConfig(
                 src_col=mapping["src"],
                 tgt_col=mapping["tgt"],
+                presegmented=mapping["presegmented"],
+                precision=mapping["precision"],
                 mt_cols=list(mapping.get("mt_cols") or []),
                 meta_cols=[c for c in (mapping.get("domain"), mapping.get("name")) if c],
             )

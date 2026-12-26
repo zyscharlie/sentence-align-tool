@@ -1,4 +1,5 @@
 {
+  "One sentence per line in all text columns (keep gaps)": "Одно предложение на строку во всех текстовых столбцах (сохранять строки без пары)",
   "Open Excel…": "Открыть Excel…",
   "Save Aligned Excel…": "Сохранить выровненный Excel…",
   "Quit": "Выход",
@@ -67,5 +68,6 @@
   "Select at least one sheet.": "Выберите хотя бы один лист.",
   "Sentence Alignment Tool": "Инструмент выравнивания предложений",
   "Super-cool n-way sentence aligner for corpus cleaning": "Супер-крутой N-путевой выравниватель предложений для очистки корпусов",
-  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "Готово: %d строк | проверка %d (%.1f%%) | ошибок целостности %d"
+  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "Готово: %d строк | проверка %d (%.1f%%) | ошибок целостности %d",
+  "Precision mode (slower, review uncertain links)": "Точный режим (медленнее, с пометкой сомнительных соответствий)"
 }

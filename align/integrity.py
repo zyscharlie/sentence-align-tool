@@ -114,21 +114,9 @@ def audit_document(
 def assert_order_preserved(cells: Sequence[Optional[str]], original: str) -> bool:
     """Check that non-empty cells appear as an ordered cover of the cleaned original bag.
 
-    Stronger than bag equality: each cell's bag must be a contiguous subsequence
-    advancing through the expected string.
+    Checking the full string also catches missing prefixes and interior gaps.
     """
     from .clean import normalize_for_integrity
 
     exp = normalize_for_integrity(original)
-    pos = 0
-    for c in cells:
-        if not c or not str(c).strip():
-            continue
-        piece = _bag(str(c))
-        if not piece:
-            continue
-        idx = exp.find(piece, pos)
-        if idx < 0:
-            return False
-        pos = idx + len(piece)
-    return pos == len(exp) or _bag("".join(str(c) for c in cells if c)) == exp
+    return _bag(reconstruct_column(cells)) == exp

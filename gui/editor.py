@@ -194,27 +194,24 @@ class AlignEditor(QWidget):
                 text = item.text()
                 if col == "needs_review":
                     self.df.at[di, col] = text.strip().lower() in ("1", "true", "yes", "y")
-                elif col == "score":
-                    try:
-                        self.df.at[di, col] = float(text)
-                    except ValueError:
-                        self.df.at[di, col] = text
-                else:
+                elif col in self._text_cols:
                     self.df.at[di, col] = text
 
     def _on_cell_changed(self, row, col):
         if self._updating:
             return
-        self._checkpoint()
+        # Qt has already updated the widget. Snapshot the previous frame first.
+        self._checkpoint(flush=False)
         self._flush_table_to_df()
         self.data_changed.emit()
         self._emit_status()
 
     # ------------------------------------------------------------------ undo
-    def _checkpoint(self):
+    def _checkpoint(self, *, flush=True):
         if self.df is None:
             return
-        self._flush_table_to_df()
+        if flush:
+            self._flush_table_to_df()
         self._undo.append(self.df.copy())
         if len(self._undo) > 80:
             self._undo.pop(0)
@@ -251,6 +248,10 @@ class AlignEditor(QWidget):
         if len(idxs) < 2:
             QMessageBox.information(self, _("Merge (Ctrl+1)"), _("Select 2+ consecutive rows to merge."))
             return
+        for field in ("sheet", "doc_id"):
+            if field in self.df and self.df.loc[idxs, field].nunique(dropna=False) > 1:
+                QMessageBox.warning(self, _("Merge (Ctrl+1)"), _("Select rows in a single document."))
+                return
         positions = [self.df.index.get_loc(i) for i in idxs]
         if sorted(positions) != list(range(min(positions), max(positions) + 1)):
             QMessageBox.warning(self, _("Merge (Ctrl+1)"), _("Select a contiguous block of rows."))
@@ -272,8 +273,6 @@ class AlignEditor(QWidget):
         drop_idx = [self.df.index[p] for p in positions[1:]]
         self.df = self.df.drop(drop_idx).reset_index(drop=True)
         if "needs_review" in self.df.columns:
-            self.df.at[0 if first_pos == 0 else first_pos, "needs_review"] = False
-            self.df = self.df.reset_index(drop=True)
             self.df.at[first_pos, "needs_review"] = False
         self._reload_table()
         self.data_changed.emit()
@@ -288,7 +287,6 @@ class AlignEditor(QWidget):
         if col_name not in self._text_cols:
             QMessageBox.information(self, _("Split mark (Ctrl+2)"), _("Place the cursor in a text column (src/tgt/…)."))
             return
-        self._checkpoint()
         text = item.text()
         if SEGMENT_MARKER.strip() in text:
             return

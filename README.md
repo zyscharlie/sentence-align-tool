@@ -37,7 +37,7 @@ Non-interactive API with stable JSON. Suitable for scripts and other LLMs.
 # Discover sheets / columns (always JSON)
 ./run.sh inspect -i data.xlsx
 
-# List supported languages
+# List language hints and embedding coverage
 ./run.sh languages
 
 # Align (no LLM)
@@ -73,7 +73,7 @@ Key via flag or env: `SILICONFLOW_API_KEY` / `LLM_API_KEY`. Never commit `.env`.
 | Feature | Description |
 |---------|-------------|
 | **N‑way alignment** | Align `src` + `tgt` + any number of extra MT columns (gemini, gpt, deepl, …) |
-| **LaBSE embeddings** | 109 languages, script-aware sentence segmentation |
+| **LaBSE embeddings** | 109 model language tags. [Alignment quality varies by direction and input](docs/multilingual.md). |
 | **CLI + GUI** | Non-interactive JSON CLI for agents; desktop GUI for humans |
 | **Manual editor** | Merge, split, insert, delete rows with undo/redo |
 | **Review mode** | Highlight rows needing review, F3/F4 navigation |
@@ -90,11 +90,40 @@ Excel with at least `src` + `tgt` columns. Map any number of extra targets (gemi
 ### Pipeline
 
 1. Clean `\n\n+` → `\n`
-2. Paragraph split + semantic N:M align (LaBSE + DP)
+2. Paragraph split + LaBSE N:M alignment with shared paragraph boundaries
 3. Sentence split (abbrev / citation / short-`Label:` safe)
 4. Sentence align to **tgt** spine; attach all extra columns
-5. Integrity audit (no invent / drop / reorder)
-6. Optional LLM micro-refine (**off by default**, BYOK)
+5. Optional LLM micro-refine (**off by default**, BYOK)
+6. Integrity audit of final text in column order
+
+The matcher pools contiguous sentences, compares them with surrounding alternatives,
+and scales length differences by the document's language ratio. A link can span
+up to five units on either side with a combined limit of six. Insertions and
+deletions remain reviewable. The displayed score is the weakest participating
+cosine similarity. It is not a calibrated probability.
+
+When human translation is missing, the source anchors the other translations.
+The target stays empty, sentence rows remain distinct, and `missing_tgt` is true.
+Use that flag to exclude incomplete examples from supervised training.
+Review decisions still reflect low confidence and gaps. A passing audit means
+that normalized text survived in order, ignoring whitespace and punctuation-only
+paragraphs. It does not guarantee a correct translation or sentence boundary.
+
+For unpunctuated text, supply one sentence per line inside each cell across all
+text columns. Enable **One sentence per line** in the column mapper or pass
+`--presegmented` on the [command line](docs/CLI.md). Avoid this option for
+visually wrapped lines. Check low-confidence rows and gaps before export.
+
+### Optional precision mode
+
+When every text column has one sentence per content line, use
+`./run.sh align -i input.xlsx -o aligned.xlsx --presegmented --precision`.
+The GUI offers both options in the column mapper. The slower second pass
+compares whole paths and sends ambiguous links to review. It runs locally.
+[Precision results and limits](docs/precision.md) include the separate scores
+for raw paragraphs and automatically accepted rows.
+
+[Multilingual evaluation](docs/multilingual.md) · [Chinese–English results](docs/accuracy.md)
 
 ### Optional LLM micro-fix (BYOK)
 
@@ -126,6 +155,11 @@ Never commit `.env`. Keys stay on your machine.
 ```bash
 python tests/test_segment.py
 python tests/test_integrity.py
+python tests/test_cli.py
+python tests/test_alignment.py
+python tests/test_editor.py
+python tests/test_multilingual.py
+python tests/test_precision.py
 ```
 
 ### Layout
@@ -142,10 +176,9 @@ LICENSE    MIT
 
 ### Lessons from ABBYY
 
-Lessons adapted from ABBYY Aligner 2 (local install under `openclaw-data/abbyy`):
-paragraph-then-sentence pipeline, Gale-Church length prior, N:M DP, language-
-aware abbreviation handling — implemented with modern embeddings instead of
-bilingual `.abd` dictionaries.
+ABBYY Aligner 2 inspired the paragraph and sentence passes, relative length
+estimates, many-to-many matching and abbreviation handling. This implementation
+uses sentence embeddings.
 
 ---
 
@@ -174,7 +207,7 @@ run.bat
 | 功能 | 说明 |
 |------|------|
 | **N路对齐** | 对齐 `src` + `tgt` + 任意数量的额外 MT 列（gemini, gpt, deepl...） |
-| **LaBSE 嵌入** | 109 种语言，支持脚本感知的句子分割 |
+| **LaBSE 嵌入** | 模型列出 109 种语言。[实际效果取决于语向与分句质量](docs/multilingual.md)。 |
 | **手动编辑** | 合并、分割、插入、删除行，支持撤销/重做 |
 | **审阅模式** | 高亮需要审阅的行，F3/F4 导航 |
 | **完整性审计** | 自动检测编造/丢失/重排内容 |
@@ -193,8 +226,16 @@ Excel 文件，至少包含 `src` + `tgt` 两列。可映射任意数量的额�
 2. 段落分割 + 语义 N:M 对齐（LaBSE + DP）
 3. 句子分割（缩写/引文/短`Label:`安全处理）
 4. 句子对齐到 **tgt** 主轴；附加所有额外列
-5. 完整性审计（不编造/不丢失/不重排）
-6. 可选 LLM 微调（**默认关闭**，自带密钥）
+5. 可选 LLM 微调（**默认关闭**，自带密钥）
+6. 按列检查最终结果能否重建清洗后的原文
+
+人工译文缺失时，以原文为主轴，保留逐句对齐结果，`tgt` 留空并标记
+`missing_tgt`。训练前请按此字段筛选。完整性检查不等同于语义对齐准确率。
+若各文本列的单元格内已按每行一句分好句，请在列映射界面勾选相应选项，或使用
+`--presegmented`。普通段落和排版换行请保留默认设置。
+已分句数据可同时开启 `--precision`，在本地对候选对齐路径进行二次评分。
+该模式会增加复核量。[精确模式测试与局限](docs/precision.md)。
+[多语向测试](docs/multilingual.md) · [中英测试及复现方法](docs/accuracy.md)
 
 ### 编辑快捷键
 
@@ -235,7 +276,7 @@ Flux : **Ouvrir → choisir les feuilles → mapper les colonnes → Aligner →
 | Fonctionnalité | Description |
 |----------------|-------------|
 | **Alignement N-voies** | Alignez `src` + `tgt` + autant de colonnes MT supplémentaires (gemini, gpt, deepl…) |
-| **Embeddings LaBSE** | 109 langues, segmentation de phrases sensible aux écritures |
+| **Embeddings LaBSE** | 109 langues répertoriées par le modèle. [Résultats par langue et par format](docs/multilingual.md). |
 | **Éditeur manuel** | Fusionner, scinder, insérer, supprimer des lignes avec annulation/rétablissement |
 | **Mode révision** | Mettez en évidence les lignes à réviser, navigation F3/F4 |
 | **Audit d'intégrité** | Détection automatique du contenu inventé/supprimé/réorganisé |

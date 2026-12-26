@@ -1,4 +1,5 @@
 {
+  "One sentence per line in all text columns (keep gaps)": "すべてのテキスト列で1行1文（対応のない行を保持）",
   "Open Excel…": "Excelを開く…",
   "Save Aligned Excel…": "整列済みExcelを保存…",
   "Quit": "終了",
@@ -67,5 +68,6 @@
   "Select at least one sheet.": "少なくとも1つのシートを選択してください。",
   "Sentence Alignment Tool": "文整列ツール",
   "Super-cool n-way sentence aligner for corpus cleaning": "超クールなN-way文整列ツール — コーパスクリーニング用",
-  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "完了：%d 行 | レビュー %d (%.1f%%) | 整合性エラー %d"
+  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "完了：%d 行 | レビュー %d (%.1f%%) | 整合性エラー %d",
+  "Precision mode (slower, review uncertain links)": "高精度モード（処理時間が長くなり、不確かな対応を確認用にマークします）"
 }

@@ -6,6 +6,7 @@ from typing import Dict, List, Sequence
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -106,6 +107,10 @@ class ColumnMapperDialog(QDialog):
         btn_row.addStretch(1)
         extras_box.addLayout(btn_row)
         layout.addLayout(extras_box)
+        self.presegmented = QCheckBox(_("One sentence per line in all text columns (keep gaps)"))
+        layout.addWidget(self.presegmented)
+        self.precision = QCheckBox(_("Precision mode (slower, review uncertain links)"))
+        layout.addWidget(self.precision)
 
         for name in self.DEFAULT_EXTRAS:
             if name in lower:
@@ -155,4 +160,6 @@ class ColumnMapperDialog(QDialog):
             if val and val not in extras and val not in (core["src"], core["tgt"]):
                 extras.append(val)
         core["mt_cols"] = extras
+        core["presegmented"] = self.presegmented.isChecked()
+        core["precision"] = self.precision.isChecked()
         return core

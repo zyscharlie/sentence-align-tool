@@ -1,16 +1,10 @@
-"""Supported languages = LaBSE ∩ scripts we can segment.
-
-LaBSE covers 109 languages. Our segmenter is script-based (Latin / CJK /
-punctuation rules), so essentially the full LaBSE set is usable. This module
-documents the intersection explicitly for UI + README.
-"""
+"""Language tags from the LaBSE model card, independent of splitting quality."""
 
 from __future__ import annotations
 
 from typing import Dict, List, Set
 
-# Official LaBSE language list (sentence-transformers / Google research).
-# Kept as ISO 639-1 / common codes used by the model card.
+# https://huggingface.co/sentence-transformers/LaBSE/blob/main/README.md
 LABSE_LANGS: Set[str] = {
     "af", "am", "ar", "as", "az", "be", "bg", "bn", "bo", "bs",
     "ca", "ceb", "co", "cs", "cy", "da", "de", "el", "en", "eo",
@@ -19,16 +13,20 @@ LABSE_LANGS: Set[str] = {
     "id", "ig", "is", "it", "ja", "jv", "ka", "kk", "km", "kn",
     "ko", "ku", "ky", "la", "lb", "lo", "lt", "lv", "mg", "mi",
     "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl", "no",
-    "ny", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si",
-    "sk", "sl", "sm", "sn", "so", "sq", "sr", "st", "su", "sv",
-    "sw", "ta", "te", "tg", "th", "tr", "uk", "ur", "uz", "vi",
-    "xh", "yi", "yo", "zh", "zu",
+    "ny", "or", "pa", "pl", "pt", "ro", "ru", "rw", "si", "sk",
+    "sl", "sm", "sn", "so", "sq", "sr", "st", "su", "sv", "sw",
+    "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "ug", "uk",
+    "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
 }
 
-# Scripts / families our rule-based segmenter handles safely.
+# Retain the two old CLI hints for compatibility but label them separately.
+EXPERIMENTAL_LANGS = {"ps", "sd"}
+
+# Compatibility hints. Some scripts, especially Thai, often lack explicit stops.
 SEGMENTER_SCRIPTS: Set[str] = {
-    "latin", "cjk", "cyrillic", "greek", "arabic", "hebrew",
-    "devanagari", "thai", "other",
+    "latin", "cjk", "cyrillic", "greek", "arabic", "hebrew", "ethiopic",
+    "devanagari", "thai", "georgian", "armenian", "khmer", "myanmar",
+    "tibetan", "mongolian", "other",
 }
 
 # Human-readable subset commonly needed in TM / localization work.
@@ -48,9 +46,9 @@ LANG_NAMES: Dict[str, str] = {
 
 
 def supported_languages() -> List[str]:
-    """Languages both embeddable (LaBSE) and segmentable by this tool."""
-    return sorted(LABSE_LANGS)
+    """Language hints, not an accuracy guarantee for any direction."""
+    return sorted(LABSE_LANGS | EXPERIMENTAL_LANGS)
 
 
 def is_supported(lang: str) -> bool:
-    return lang.lower() in LABSE_LANGS
+    return lang.lower() in LABSE_LANGS | EXPERIMENTAL_LANGS

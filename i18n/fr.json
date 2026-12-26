@@ -1,4 +1,5 @@
 {
+  "One sentence per line in all text columns (keep gaps)": "Une phrase par ligne dans toutes les colonnes de texte (conserver les lignes sans correspondance)",
   "Open Excel…": "Ouvrir Excel…",
   "Save Aligned Excel…": "Enregistrer l'Excel aligné…",
   "Quit": "Quitter",
@@ -67,5 +68,6 @@
   "Select at least one sheet.": "Sélectionnez au moins une feuille.",
   "Sentence Alignment Tool": "Outil d'Alignement de Phrases",
   "Super-cool n-way sentence aligner for corpus cleaning": "Super aligneur N-voies de phrases pour nettoyage de corpus",
-  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "Terminé : %d lignes | révision %d (%.1f%%) | échecs intégrité %d"
+  "Done: %d rows | review %d (%.1f%%) | integrity failures %d": "Terminé : %d lignes | révision %d (%.1f%%) | échecs intégrité %d",
+  "Precision mode (slower, review uncertain links)": "Mode précision (plus lent, marquage des liens incertains)"
 }
