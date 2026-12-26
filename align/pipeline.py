@@ -137,6 +137,9 @@ def _document_vectors(paragraphs: Dict[str, List[str]], model_name: str, *, pres
     lookup = dict(zip(units, embed_texts(units, model_name=model_name))) if units else {}
 
     def vectors(texts):
+        missing = list(dict.fromkeys(t for t in texts if t not in lookup))
+        if missing:
+            lookup.update(zip(missing, embed_texts(missing, model_name=model_name), strict=True))
         return np.stack([lookup[t] for t in texts]) if texts else None
 
     return sentences, vectors
@@ -394,7 +397,15 @@ def align_document(
     all_rows: List[Dict[str, Any]] = []
     for pidx, group in enumerate(groups, start=1):
         columns = {k: [s for p in ps for s in sentences[p]] for k, ps in group.items()}
+        inferred = False
+        if aligner.precision and not presegmented and not spine_fallback:
+            from .boundaries import recover
+
+            inferred = recover(columns, vectors)
         rows = _sentence_rows(columns, aligner, vectors)
+        if inferred:
+            for row in rows:
+                row["needs_review"] = True
         # Merge only within a paragraph and before clearing the fallback spine.
         if not presegmented:
             if not aligner.precision:
