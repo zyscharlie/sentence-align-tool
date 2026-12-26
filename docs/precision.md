@@ -1,4 +1,7 @@
-# Precision mode
+# Precision mode at `7839ac8`
+
+This is the previous comparison. See [the experiment report](general-alignment.md)
+for the current branch. Run the historical fitting commands on `7839ac8`.
 
 Use `--precision --presegmented` on local workbooks with one sentence per
 content line in every text column. Keep a whole document in a row. Both

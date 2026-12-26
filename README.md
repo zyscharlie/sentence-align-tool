@@ -2,6 +2,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+> **Experimental branch.** The [new single model](docs/general-alignment.md)
+> reduced exact F1 on annotated documents from 94.05% to 91.85%.
+> Keep the [previous precision matcher](https://github.com/zyscharlie/sentence-align-tool/tree/precision-alignment)
+> for production. Raw boundary recovery was tested separately.
+
 > One-click desktop app: open an Excel parallel corpus → map columns → auto-align
 > sentences across **N target columns** → review & fix → save.
 
@@ -120,8 +125,9 @@ When every text column has one sentence per content line, use
 `./run.sh align -i input.xlsx -o aligned.xlsx --presegmented --precision`.
 The GUI offers both options in the column mapper. The slower second pass
 compares whole paths and sends ambiguous links to review. It runs locally.
-[Precision results and limits](docs/precision.md) include the separate scores
-for raw paragraphs and automatically accepted rows.
+[Full results](docs/general-alignment.md) include supplied lines and raw paragraphs.
+With raw input the matcher can propose missing boundaries using the translation.
+Review all affected groups.
 
 [Multilingual evaluation](docs/multilingual.md) · [Chinese–English results](docs/accuracy.md)
 
@@ -234,7 +240,7 @@ Excel 文件，至少包含 `src` + `tgt` 两列。可映射任意数量的额�
 若各文本列的单元格内已按每行一句分好句，请在列映射界面勾选相应选项，或使用
 `--presegmented`。普通段落和排版换行请保留默认设置。
 已分句数据可同时开启 `--precision`，在本地对候选对齐路径进行二次评分。
-该模式会增加复核量。[精确模式测试与局限](docs/precision.md)。
+本分支为实验版本。新模型在人工标注语料上退步，建议保留原有流水线。[完整结果与局限](docs/general-alignment.md)。
 [多语向测试](docs/multilingual.md) · [中英测试及复现方法](docs/accuracy.md)
 
 ### 编辑快捷键

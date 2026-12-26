@@ -1,6 +1,6 @@
 # Which language directions work well?
 
-This report covers the default matcher. See the [optional precision pass](precision.md) for the latest comparison.
+This report covers the default matcher. See the [current experiment](general-alignment.md) and [previous precision mode](precision.md).
 
 Use the aligner with supplied sentence boundaries when you have them. A user
 should still check gaps, reordering and low scores before exporting training

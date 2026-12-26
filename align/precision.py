@@ -1,4 +1,4 @@
-"""Optional local reranker. Coefficients and data splits are described in docs/precision.md."""
+"""Optional local reranker. Coefficients and data splits are described in docs/general-alignment.md."""
 
 from __future__ import annotations
 
@@ -8,173 +8,143 @@ import numpy as np
 
 from .dp import Alignment
 from .segment import split_sentences
-from .structured import PRIOR, endpoints, features
+from .structured import features, fragments
 
-PROSE = np.array(
+WEIGHTS = np.array(
     [
-        1.9381606,
-        -0.28708194,
-        0.7913086,
-        -0.75227755,
-        2.53196097,
-        -0.0161767,
-        0.38891258,
-        -1.9663616,
-        -2.34886074,
-        -2.45089979,
-        -0.06134826,
-        -0.92654265,
-        0.20304569,
-        -0.54402069,
-        0.90741606,
-        0.18826336,
-        -2.70883541,
-        -0.74481002,
-        -0.3826754,
-        -1.73775808,
-        -0.23272757,
-        -0.151687,
-        -0.92805974,
-        15.48709594,
-        4.61524597,
-        -1.97591455,
-        -0.16417513,
-        0.82153325,
-        -1.03807016,
-        -0.03570035,
-        0.13804203,
-        -0.46672598,
-        -0.32651934,
-        -0.34199486,
-        0.00014967,
-        -1.06971365,
-        0.5238252,
-        0.04275309,
-        0.87338456,
-        -1.14936454,
-        1.84022159,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -0.37287426,
-        -0.07431713,
-        3.29217002,
-        -0.79343017,
-        -0.80122406,
-        0.64988161,
-        0.04753386,
-        0.63844641,
-        3.94110661,
-        6.48267321,
-        0.93102454,
-        2.11986602,
-    ],
-    dtype=np.float32,
+        4.68345912,
+        -1.31032357,
+        -2.79586078,
+        1.76157342,
+        1.26448507,
+        4.32888919,
+        -3.18045745,
+        -4.43272554,
+        -3.13558958,
+        -1.8705439,
+        0.668409,
+        -1.24539794,
+        3.67177234,
+        -0.54434348,
+        -0.43945872,
+        6.39242281,
+        -5.48033761,
+        0.46201271,
+        -2.08584441,
+        -0.84288009,
+        -0.17919306,
+        -0.25649447,
+        1.00031073,
+        8.0090952,
+        3.9630499,
+        -0.81852366,
+        0.93726208,
+        0.48447273,
+        -1.10439807,
+        -0.72463885,
+        2.65650804,
+        -2.14824555,
+        -0.4719066,
+        -0.53324357,
+        -0.9186531,
+        -0.95765313,
+        0.45519809,
+        -0.20417101,
+        -2.34911969,
+        -4.51167931,
+        1.64179939,
+        -0.38660073,
+        -5.07626072,
+        1.98056901,
+        -2.15530868,
+        -3.66678719,
+        -0.32125324,
+        -1.04705534,
+        -2.01064658,
+        -2.03927994,
+        1.70858703,
+        1.79764698,
+        0.76296331,
+        -0.37547942,
+        0.53541481,
+        0.87831124,
+        -4.54443109,
+        -0.39080706,
+        0.64301335,
+        -0.47227495,
+        0.10353221,
+        0.89077643,
+        2.27357511,
+        5.55148735,
+        1.72450428,
+        0.58468834,
+        3.7828756,
+        1.56481226,
+        0.33777263,
+        0.41464628,
+        0.65776418,
+        0.5812697,
+        -0.19949764,
+        1.06674107,
+        1.11009541,
+        1.26422022,
+        2.13702553,
+        0.66266136,
+        -0.26372529,
+        -0.88872481,
+        -0.10721731,
+        0.7606449,
+        0.44291511,
+        -1.12752693,
+        -0.02868957,
+        0.91422179,
+        -1.23458885,
+        -5.9775473,
+        3.38033709,
+    ]
 )
-
-COMPOUND = np.array(
-    [
-        3.58879081,
-        1.30657691,
-        -5.30595162,
-        0.58165503,
-        0.2531459,
-        5.08012928,
-        -8.53056894,
-        -5.92681017,
-        -0.61340621,
-        1.44886052,
-        -0.17641479,
-        1.22053202,
-        2.29073026,
-        -0.60161144,
-        0.48413953,
-        -0.68285031,
-        -6.97816475,
-        -1.54676387,
-        4.79679439,
-        -0.5534646,
-        -0.32356408,
-        -0.11908119,
-        0.50891924,
-        -2.06447533,
-        2.30905584,
-        2.87569356,
-        2.40335865,
-        -1.75918759,
-        0.65197683,
-        0.84115074,
-        3.2872451,
-        -0.10902072,
-        -0.41135236,
-        -0.17788476,
-        -0.99858269,
-        -0.73009982,
-        -0.34351196,
-        -0.47173424,
-        -0.38903241,
-        -3.66051164,
-        1.27291601,
-        -1.74528116,
-        -4.35081964,
-        2.33471001,
-        -1.84633127,
-        -1.5109633,
-        -5.25241705,
-        -0.87734883,
-        -2.33226702,
-        -1.20210763,
-        -0.10885634,
-        1.56300784,
-        -0.7593866,
-        -1.93354998,
-        -0.42076456,
-        0.82800518,
-        -2.78918819,
-        0.4462576,
-        -0.05607351,
-        -0.84906392,
-        0.04328016,
-        0.84638732,
-        0.7877602,
-    ],
-    dtype=np.float32,
-)
-
-
-def compound_lines(texts, path):
-    """Repeated internal stops indicate that input units may contain several sentences."""
-    grouped = sum(len(split_sentences(t)) > 1 for side in texts for t in side)
-    gaps = sum(not link.src_n or not link.tgt_n for link in path)
-    return grouped > 0 and (grouped >= 0.08 * sum(map(len, texts)) or gaps >= 0.10 * len(path))
 
 
 def candidates(path, n, m):
-    """Probe joined spans within one unit of uncertain or non-bijective links."""
+    """Request adjacent extensions and contractions without looking at gold links."""
     spans = [set(), set()]
+    pos = [0, 0]
     for link in path:
-        if link.src_n == link.tgt_n == 1 and link.score >= 0.55:
-            continue
-        for k, (ids, limit) in enumerate(zip((link.src_indices, link.tgt_indices), (n, m))):
-            if not ids:
+        for k, (size, limit) in enumerate(zip((link.src_n, link.tgt_n), (n, m))):
+            lo = pos[k]
+            hi = pos[k] = lo + size
+            if size < 2 and link.src_n and link.tgt_n and link.score >= 0.50:
                 continue
-            lo, hi = ids[0], ids[-1] + 1
-            for start in range(max(0, lo - 1), hi):
-                for stop in range(start + 2, min(limit, hi + 1) + 1):
-                    if stop - start <= 3 or start <= lo + 1 and stop >= hi - 1:
-                        spans[k].add((start, stop))
+            for a, b in (
+                (lo, hi),
+                (lo + 1, hi),
+                (lo, hi - 1),
+                (lo - 1, hi),
+                (lo, hi + 1),
+                (lo - 1, lo + 1),
+                (hi - 1, hi + 1),
+            ):
+                if 0 <= a and b <= limit and 2 <= b - a <= 9:
+                    spans[k].add((a, b))
     return [sorted(x) for x in spans]
+
+
+def evidence(texts, vectors, path, encode):
+    """Reuse text embeddings for identical fragments and overlapping span tests."""
+    look = {s: v for side, vs in zip(texts, vectors) for s, v in zip(side, vs)}
+    parts = [[split_sentences(t) or [t] for t in side] for side in texts]
+    merged = [
+        " ".join(side[a:b])
+        for side, spans in zip(texts, candidates(path, *map(len, texts)))
+        for a, b in spans
+    ]
+    pieces = [p for group in parts for seq in group for p in seq]
+    missing = list(dict.fromkeys(s for s in pieces + merged if s not in look))
+    if missing:
+        look.update(zip(missing, encode(missing, batch_size=32), strict=True))
+    atoms = [fragments(group, look) for group in parts]
+    vec = np.stack([look[t] for t in merged]) if merged else vectors[0][:0]
+    return atoms, table(path, *vectors, vec)
 
 
 def table(path, x, y, emb):
@@ -187,7 +157,9 @@ def table(path, x, y, emb):
         ids[:, 1] = np.arange(len(v))
         for k, (a, b) in enumerate(widths):
             ids[a, b - a] = len(v) + k
-        tabs.append((np.vstack((v, emb[off : off + len(widths)])), ids))
+        rows = np.vstack((v, emb[off : off + len(widths)]))
+        rows = rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-9)
+        tabs.append((rows, ids))
         off += len(widths)
     if off != len(emb):
         raise ValueError("Probe count mismatch")
@@ -215,25 +187,21 @@ def choose(lattice, scores):
     return path, p
 
 
-def rescore(texts, vectors, path, parts, probes):
-    lattice = features(
-        texts, vectors, [(edge.src_n, edge.tgt_n) for edge in path], 3, atoms=parts, probes=probes
+def adapt(lattice, scores):
+    """Shrink posterior link frequencies towards a common weak prior.
+
+    A run of well-supported omissions changes the odds of a borderline
+    one. Estimate frequencies across all paths, including uncertain edges.
+    """
+    a, b = np.divmod(lattice.end - lattice.start, lattice.m + 1)
+    # Omission, one-to-one, one-to-many in either direction, many-to-many.
+    group = np.where(
+        (a == 0) | (b == 0), 0, np.where((a == 1) & (b == 1), 1, np.where((a > 1) & (b > 1), 3, 2))
     )
-    if probes is None:
-        indices, prob = choose(lattice, lattice.features @ COMPOUND)
-    else:
-        # Shrink the literary model towards the first pass on documents
-        # dominated by one-to-one matches. Avoid inventing omissions there.
-        singles = sum(p.src_n == p.tgt_n == 1 for p in path) / len(path)
-        mix = min(1.0, (1.0 - singles) * 2.5)
-        delta = lattice.end - lattice.start
-        gap = (delta == 1) | (delta == (lattice.m + 1))
-        one = delta == (lattice.m + 2)
-        prior = 17 * lattice.features[:, PRIOR] + one * 1.0 - gap * 0.8
-        scores = mix * (lattice.features @ PROSE) + (1 - mix) * prior
-        indices = lattice.decode(scores)
-        _, prob = lattice.partition(scores)
-    return [(lattice.link(e), float(lattice.cos[e]), float(prob[e])) for e in indices]
+    prior = np.array([0.09, 0.72, 0.18, 0.01])
+    _, p = lattice.partition(scores)
+    rate = (np.bincount(group, weights=p, minlength=4) + prior * 12) / (p.sum() + 12)
+    return scores + 0.5 * np.log(rate / prior)[group]
 
 
 def refine(texts, vectors, path, threshold, encode):
@@ -243,27 +211,14 @@ def refine(texts, vectors, path, threshold, encode):
     # Tiny inputs do not support stable within-document normalization.
     if min(n, m) < 4 or max(n, m) > 768:
         return [replace(edge, needs_review=True) for edge in path]
-    compound = compound_lines(texts, path)
-    look = {s: v for side, vs in zip(texts, vectors) for s, v in zip(side, vs)}
-    extra = []
-    for side in texts:
-        for s in side:
-            bits = split_sentences(s) or [s]
-            extra.extend((bits[0], bits[-1]))
-    merged = []
-    if not compound:
-        for side, spans in zip(texts, candidates(path, n, m)):
-            merged.extend(" ".join(side[a:b]) for a, b in spans)
-    missing = list(dict.fromkeys(s for s in extra + merged if s not in look))
-    if missing:
-        look.update(zip(missing, encode(missing, batch_size=32), strict=True))
-    parts = [endpoints(side, look) for side in texts]
-    probes = None
-    if not compound:
-        vec = np.stack([look[t] for t in merged]) if merged else vectors[0][:0]
-        probes = table(path, *vectors, vec)
+    atoms, probes = evidence(texts, vectors, path, encode)
+    guide = [(e.src_n, e.tgt_n) for e in path]
+    lattice = features(texts, vectors, guide, 3, atoms=atoms, probes=probes)
+    indices, prob = choose(lattice, adapt(lattice, lattice.features @ WEIGHTS))
     result = []
-    for (a, b), score, mass in rescore(texts, vectors, path, parts, probes):
+    for e in indices:
+        a, b = lattice.link(e)
+        score, mass = float(lattice.cos[e]), float(prob[e])
         flag = not a or not b or score < threshold or mass < 0.99
         result.append(Alignment(a, b, f"{len(a)}:{len(b)}", score, flag))
     return result

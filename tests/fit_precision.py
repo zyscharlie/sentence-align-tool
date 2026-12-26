@@ -1,4 +1,4 @@
-"""Reproduce the two small structural models from local training data only."""
+"""Reproduce the single structural model from local training data only."""
 
 import argparse
 from pathlib import Path
@@ -9,9 +9,8 @@ from scipy.optimize import minimize
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from align.dp import DPAligner
 from align.embed import embed_texts
-from align.precision import candidates, table
-from align.structured import PRIOR, endpoints, features
-from align.segment import split_sentences
+from align.precision import evidence, choose, adapt
+from align.structured import PRIOR, features
 from benchmark_mac import documents
 from benchmark_multilingual import load
 
@@ -43,85 +42,92 @@ def reference(a, b, gold):
         yield slice(left, i), slice(right, j), path
 
 
-def index(texts, vecs):
-    sub = dict(zip(texts, vecs))
-    missing = list(
-        dict.fromkeys(t for line in texts for t in split_sentences(line) if t not in sub)
-    )
-    sub.update(zip(missing, embed_texts(missing)))
-    return sub
+langs = "eng zho_simpl lug deu orm fra hin wol mya swh ara ben umb luo lin ful ckb yor amh khm jpn tha urd spa".split()
 
 
-def prose(root):
-    for (a, b), gold in documents(root, "dev"):
-        vecs = embed_texts(a + b)
-        sub = index(a + b, vecs)
-        x, y = vecs[: len(a)], vecs[len(a) :]
-        old = DPAligner(band_margin=12).align(a, b, src_vecs=x, tgt_vecs=y)
-        strings = [
-            " ".join(side[start:stop])
-            for side, ss in zip((a, b), candidates(old, len(a), len(b)))
-            for start, stop in ss
-        ]
-        xx, yy, ax, ay = table(old, x, y, embed_texts(strings, batch_size=32))
-        for lx, ly, path in reference(a, b, gold):
-            probes = (xx, yy, ax[lx], ay[ly])
-            yield case(a[lx], b[ly], x[lx], y[ly], path, sub, probes)
-
-
-def compound(root):
-    """Simulate independent edits with varying gap and fusion rates on dev only."""
-    keys = "eng zho_simpl lug deu orm fra hin wol mya swh ara ben umb luo lin ful ckb yor amh khm jpn tha urd spa".split()
-    ds = {}
-    sub = {}
-    for code in keys:
-        lines = load(root, code, "diagnostic")
-        texts = lines + [" ".join(lines[i : i + 2]) for i in range(len(lines) - 1)]
-        vectors = embed_texts(texts)
-        sub.update(index(texts, vectors))
-        ds[code] = (lines, vectors)
-    rng = np.random.default_rng(193)
-    for _ in range(400):
-        lang = rng.choice(keys, size=2, replace=False)
+def samples(root, seed, count, first, stop):
+    """Draw independent document lengths, language pairs, omission and merge rates."""
+    ds = {k: load(root, k, "diagnostic") for k in langs}
+    rng = np.random.default_rng(seed)
+    for _ in range(count):
+        lang = rng.choice(langs, size=2, replace=False)
         units = [[], []]
-        vecs = [[], []]
         path = []
-        i = int(rng.integers(0, 80))
-        stop = i + int(rng.integers(10, 47))
-        rate = rng.uniform(0, 0.30)
-        mix = rng.uniform(0, 0.35)
-        while i < stop:
+        length = int(rng.integers(12, min(38, stop - first) + 1))
+        i = int(rng.integers(first, stop - length + 1))
+        last = i + length
+        drop = rng.uniform(0, 0.3)
+        join = rng.uniform(0, 0.35)
+        while i < last:
             sizes = [1, 1]
             side = int(rng.integers(2))
-            if rng.random() < rate:
+            if rng.random() < drop:
                 sizes[side] = 0
-            elif rng.random() < mix:
+            elif i + 1 < last and rng.random() < join:
                 sizes[side] = 2
             width = max(sizes)
             for j, k in enumerate(lang):
-                texts, vs = ds[k]
+                lines = ds[k]
                 if width == 2 and sizes[j] == 1:
-                    units[j].append(" ".join(texts[i : i + 2]))
-                    vecs[j].append(vs[len(texts) + i])
+                    units[j].append(" ".join(lines[i : i + 2]))
                 else:
-                    units[j].extend(texts[i : i + sizes[j]])
-                    vecs[j].extend(vs[i : i + sizes[j]])
+                    units[j].extend(lines[i : i + sizes[j]])
             i += width
             path.append(tuple(sizes))
-        yield case(*units, *map(np.array, vecs), path, sub)
+        yield (*units, path)
 
 
-def case(a, b, x, y, path, sub, probes=None):
-    atoms = [endpoints(t, sub) for t in (a, b)]
+def splits(root):
+    yield samples(root, 193, 180, 0, 96)
+    yield samples(root, 194, 48, 96, 128)
+    yield samples(root, 195, 132, 0, 128)
+
+
+def simulated(seq):
+    for a, b, path in seq:
+        i = j = 0
+        gold = set()
+        for u, v in path:
+            gold.add((tuple(range(i, i + u)), tuple(range(j, j + v))))
+            i += u
+            j += v
+        yield ([a, b], gold)
+
+
+def example(doc, encode, validation):
+    (a, b), gold = doc
+    mat = encode(a + b)
+    x, y = mat[: len(a)], mat[len(a) :]
+    seed = DPAligner(band_margin=12).align(a, b, src_vecs=x, tgt_vecs=y)
+    atoms, (xx, yy, ax, ay) = evidence((a, b), (x, y), seed, encode)
+    if validation:
+        yield (
+            features(
+                (a, b),
+                (x, y),
+                [(step.src_n, step.tgt_n) for step in seed],
+                3,
+                probes=(xx, yy, ax, ay),
+                atoms=atoms,
+            ),
+            gold,
+        )
+        return
+    for lx, ly, path in reference(a, b, gold):
+        pieces = []
+        for (vec, idx), span in zip(atoms, (lx, ly)):
+            offsets = idx[span.start : span.stop + 1]
+            pieces.append((vec[offsets[0] : offsets[-1]], offsets - offsets[0]))
+        yield case(a[lx], b[ly], x[lx], y[ly], path, pieces, (xx, yy, ax[lx], ay[ly]))
+
+
+def case(a, b, x, y, path, atoms, probes):
     lat = features((a, b), (x, y), path, 1, probes=probes, atoms=atoms)
     ds = np.array([u * (len(b) + 1) + v for u, v in path])
     ends = ds.cumsum()
     mask = np.isin(lat.end * lat.states + lat.start, ends * lat.states + ends - ds)
     if mask.sum() != len(path):
         raise ValueError("Training path outside lattice")
-    # Clause shape and lexical landmarks were added only to the compound model.
-    if probes is not None:
-        lat.features[:, 41:55] = 0
     lat.features = lat.features.astype(float)
     return lat, lat.features[mask].sum(0)
 
@@ -141,21 +147,62 @@ def train(cases, reg):
         return loss, grad
 
     result = minimize(
-        objective, prior, method="BFGS", jac=True, options={"maxiter": 100, "gtol": 0.005}
+        objective, prior, method="BFGS", jac=True, options={"maxiter": 180, "gtol": 0.005}
     )
     if not result.success:
         raise RuntimeError(result.message)
     return result.x
 
 
+def score(cases, w, adjust=False):
+    counts = np.zeros(3, int)
+    for graph, gold in cases:
+        values = graph.features @ w
+        indices, _ = choose(graph, adapt(graph, values) if adjust else values)
+        pred = {graph.link(i) for i in indices}
+        counts += [len(gold & pred), len(pred), len(gold)]
+    return 200 * counts[0] / sum(counts[1:])
+
+
+def fit(mac, root, encode):
+    natural = list(documents(mac, "dev"))
+    train_set, valid_set, additional = [list(simulated(seq)) for seq in splits(root)]
+
+    def graphs(data, validation=False):
+        return [c for d in data for c in example(d, encode, validation)]
+
+    train_cases = graphs(natural[:4] + train_set)
+    validation = [graphs(group, True) for group in (natural[4:], valid_set)]
+    best = (-1, None)
+    weights = {}
+    for reg in (0.08, 0.35, 1.5):
+        w = weights[reg] = train(train_cases, reg)
+        a, b = [score(group, w) for group in validation]
+        print("reg", reg, "development F1", a, b, flush=True)
+        best = max(best, ((a + b) / 2, reg))
+    print("Selected regularization", best[1], flush=True)
+    w = weights[best[1]]
+    print(
+        "After document adjustment",
+        *[score(group, w, adjust=True) for group in validation],
+        flush=True,
+    )
+    del validation
+    train_cases.extend(graphs(natural[4:] + valid_set + additional))
+    return train(train_cases, best[1])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=["prose", "compound"])
-    parser.add_argument(
-        "root", type=Path, help="MAC root for prose or FLORES-101 dev directory for compound"
-    )
+    parser.add_argument("mac", type=Path)
+    parser.add_argument("flores", type=Path)
     args = parser.parse_args()
-    cases, reg = (
-        (prose(args.root), 0.25) if args.profile == "prose" else (compound(args.root), 0.15)
-    )
-    print(train(list(cases), reg).round(8).tolist())
+    cache = {}
+
+    def encode(texts, **kwargs):
+        missing = list(dict.fromkeys(s for s in texts if s not in cache))
+        if missing:
+            cache.update(zip(missing, embed_texts(missing, **kwargs), strict=True))
+        return np.stack([cache[s] for s in texts])
+
+    print(fit(args.mac, args.flores, encode).round(8).tolist())

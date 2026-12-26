@@ -81,6 +81,127 @@ def _landmarks(texts):
     return mat.cumsum(0).cumsum(1)
 
 
+def fragments(parts, lookup):
+    """Unit offsets and normalized vectors, including interior fragments."""
+    cuts = np.cumsum([0] + [len(row) for row in parts])
+    rows = np.stack([lookup[p] for row in parts for p in row])
+    rows = rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-9)
+    return rows, cuts
+
+
+def _transport(atoms, peak):
+    """Two directional soft assignments. A fragment may also remain untranslated."""
+    (x, sx), (y, sy) = atoms
+    if len(x) * len(y) > 2_400_000:
+        return None
+    sim = x @ y.T
+    # Discount fragments similar to everything. The relative null logit
+    # is fixed in units of the document's typical similarity margin.
+    centered = sim - 0.5 * (sim.mean(1, keepdims=True) + sim.mean(0, keepdims=True))
+    kernel = np.exp(np.clip((centered - 0.37 * peak) / max(0.04, 0.16 * peak), -40, 40))
+    forward = kernel / (1 + kernel.sum(1, keepdims=True))
+    reverse = kernel / (1 + kernel.sum(0, keepdims=True))
+
+    def aggregate(values):
+        groups = np.add.reduceat(np.add.reduceat(values, sx[:-1], axis=0), sy[:-1], axis=1)
+        return np.pad(groups.cumsum(0, dtype=float).cumsum(1), ((1, 0), (1, 0)))
+
+    return aggregate(forward), aggregate(reverse), aggregate(np.sqrt(forward * reverse))
+
+
+def _coverage(flow, i, j, u, v, pa, pb):
+    """Evidence retained inside this edge and evidence supporting a different partner."""
+    if flow is None:
+        return [np.zeros(len(i))] * 6
+
+    def inside(s):
+        return s[u, v] - s[u, j] - s[i, v] + s[i, j]
+
+    f, r, shared = flow
+    a, b, c = map(inside, flow)
+    outside = f[u, -1] - f[i, -1] + r[-1, v] - r[-1, j] - a - b
+    return [
+        a + b,
+        c,
+        outside,
+        np.minimum(a / pa, b / pb),
+        2 * c / (pa + pb),
+        np.abs(a / pa - b / pb),
+    ]
+
+
+def _direct(probes, i, j, a, b):
+    """Exact joined cosines where both spans were encoded."""
+    xx, yy, ax, ay = probes
+    aa, bb = ax[i, a], ay[j, b]
+    have = (aa >= 0) & (bb >= 0)
+    result = np.zeros(len(i))
+    ids = np.flatnonzero(have)
+    for start in range(0, len(ids), 256):
+        sel = ids[start : start + 256]
+        result[sel] = np.einsum("ij,ij->i", xx[aa[sel]], yy[bb[sel]])
+    return result, have
+
+
+def _contribution(probes, pooled, nx, ny, i, j, a, b, cos, peak):
+    """Compare a span with the same span minus either outer unit.
+
+    Compare like with like. Use the pooled estimator for both spans
+    whenever either of the two direct encodings is unavailable.
+    """
+    direct, have = _direct(probes, i, j, a, b)
+    gain = np.where(have, direct - cos, 0.0)
+    if a == b == 1:
+        return gain, [np.zeros_like(gain)] * 5
+    changes = []
+    exact = []
+    for di, dj, da, db in ((1, 0, 1, 0), (0, 0, 1, 0), (0, 1, 0, 1), (0, 0, 0, 1)):
+        if a <= da or b <= db:
+            continue
+        left, right = i + di, j + dj
+        p, q = a - da, b - db
+        u, v = left + p, right + q
+        dot = pooled[u, v] - pooled[u, right] - pooled[left, v] + pooled[left, right]
+        trimmed = np.clip(dot / np.maximum(nx[left, p] * ny[right, q], 1e-8), -1, 1)
+        test, available = _direct(probes, left, right, p, q)
+        delta = np.where(have & available, direct - test, cos - trimmed)
+        changes.append(delta)
+        exact.append(np.where(have & available, delta, 0.0))
+    weakest = np.min(changes, axis=0)
+    return gain, [
+        weakest,
+        weakest / peak,
+        np.mean(changes, axis=0) / peak,
+        np.minimum(weakest, 0.0) / peak,
+        np.mean(exact, axis=0) / peak,
+    ]
+
+
+def _calibrate(sim, lx, ly):
+    """Estimate the scale and variability of translations from mutual neighbors.
+
+    Length totals can be biased by unrelated insertions. Estimate the log
+    ratio from reliable pairs and shrink towards the global ratio in short
+    or poorly aligned documents. Use no externally supplied boundaries.
+    """
+    n, m = sim.shape
+    i = np.arange(n)
+    j = sim.argmax(1)
+    keep = sim.argmax(0)[j] == i
+    i, j = i[keep], j[keep]
+    a, b = np.diff(lx), np.diff(ly)
+    ratio = np.log(lx[-1] / ly[-1])
+    samples = np.log(a[i] / b[j])
+    center = np.median(samples)
+    weight = len(i) / (len(i) + 5)
+    ratio = weight * center + (1 - weight) * ratio
+    spread = weight * 1.4826 * np.median(np.abs(samples - center)) + (1 - weight) * 0.3
+    similarities = sim[i, j]
+    level = np.median(similarities)
+    scatter = max(0.08, 1.4826 * np.median(np.abs(similarities - level)))
+    return ratio, np.clip(spread, 0.12, 0.7), level, scatter
+
+
 def features(texts, vectors, guide, radius=4, *, probes=None, atoms=None):
     """Construct feature rows for candidate edges. Keep order in sync with the fitted weights."""
     (x, lx, ex, wx, nx), (y, ly, ey, wy, ny) = (_sides(t, v) for t, v in zip(texts, vectors))
@@ -88,6 +209,7 @@ def features(texts, vectors, guide, radius=4, *, probes=None, atoms=None):
     width = m + 1
     grid = _grid(guide, n, m, radius)
     sim = x @ y.T
+    ratio, spread, level, scatter = _calibrate(sim, lx, ly)
     back = float(sim.mean())
     rx, ry = sim.max(1), sim.max(0)
     peak = max(0.16, float(np.median(np.r_[rx, ry])) - back)
@@ -99,9 +221,10 @@ def features(texts, vectors, guide, radius=4, *, probes=None, atoms=None):
     px, py = _prefix(wx), _prefix(wy)
 
     if atoms is not None:
-        left, right = atoms
-        first = left[0] @ right[0].T
-        last = left[1] @ right[1].T
+        flow = _transport(atoms, peak)
+        (xf, xs), (yf, ys) = atoms
+        first = xf[xs[:-1]] @ yf[ys[:-1]].T
+        last = xf[xs[1:] - 1] @ yf[ys[1:] - 1].T
         left_good = first.max(1)
         right_good = first.max(0)
         left_end = last.max(1)
@@ -193,16 +316,29 @@ def features(texts, vectors, guide, radius=4, *, probes=None, atoms=None):
                 ]
             )
         if probes is not None:
-            xx, yy, ax, ay = probes
-            direct = np.full_like(cos, 0.0)
-            aa, bb = ax[i, a], ay[j, b]
-            have = (aa >= 0) & (bb >= 0)
-            ids = np.where(have)[0]
-            for start in range(0, len(ids), 256):
-                sel = ids[start : start + 256]
-                direct[sel] = np.einsum("ij,ij->i", xx[aa[sel]], yy[bb[sel]])
-            gain = np.where(have, direct - cos, 0.0)
+            gain, contribution = _contribution(probes, pooled, nx, ny, i, j, a, b, cos, peak)
             extra.extend([gain, gain * (size - 2), gain * worst, gain * z])
+            extra.extend(contribution)
+        if atoms is not None:
+            extra.extend(_coverage(flow, i, j, u, v, pa, pb))
+        residual = np.abs(np.log((lx[u] - lx[i]) / (ly[v] - ly[j])) - ratio)
+        dev = np.minimum(residual / spread, 4.0)
+        shortfall = np.clip((level - cos) / scatter, -2.0, 4.0)
+        extra.extend(
+            [
+                np.minimum(residual, 1.5),
+                dev,
+                dev**2 / 4,
+                dev * (size == 2),
+                dev * shortfall / 4,
+                shortfall,
+                shortfall * (size == 2),
+                np.maximum(shortfall - 1.0, 0.0),
+                (cos - back) / max(0.12, level - back),
+                one * level,
+                one * spread,
+            ]
+        )
         headx, heady = leadx[i, 0], leady[j, 0]
         tailx, taily = leadx[u - 1, 1], leady[v - 1, 1]
         left_err = 1 - np.minimum(headx, heady) / np.maximum(headx, heady)
@@ -341,8 +477,3 @@ class Lattice:
         i, j = divmod(int(self.start[edge]), self.m + 1)
         u, v = divmod(int(self.end[edge]), self.m + 1)
         return tuple(range(i, u)), tuple(range(j, v))
-
-
-def endpoints(texts, lookup):
-    parts = [split_sentences(t) or [t] for t in texts]
-    return tuple(np.stack([lookup[x[k]] for x in parts]) for k in (0, -1))
